@@ -596,6 +596,58 @@ def main() -> int:
                 "idb_backing_visible": idb_backing_visible,
             }
 
+            # Audit 13 (Unit 9): Pre-transcribe Clip-Trim (negative + positive), A-B Loop markers, MIDI export
+            page_imp.click('[data-testid="nav-import"]')
+            page_imp.click('[data-testid="import-tab-audio"]')
+            page_imp.set_input_files('[data-testid="import-audio-input"]', full_band_wav)
+            page_imp.fill('[data-testid="import-clip-start"]', "0:05")
+            page_imp.fill('[data-testid="import-clip-end"]', "0:02")
+            page_imp.click('[data-testid="import-audio-run-btn"]')
+            page_imp.wait_for_selector('[data-testid="import-error-msg"]', timeout=5000)
+            neg_clip_err = page_imp.text_content('[data-testid="import-error-msg"]') or ""
+
+            page_imp.fill('[data-testid="import-clip-start"]', "0:01")
+            page_imp.fill('[data-testid="import-clip-end"]', "0:04")
+            page_imp.select_option('[data-testid="import-engine-select"]', "wasm")
+            page_imp.select_option('[data-testid="import-passes-select"]', "1")
+            page_imp.click('[data-testid="import-audio-run-btn"]')
+            page_imp.wait_for_selector('[data-testid="tab-highway"]', timeout=15000)
+            trim_status = page_imp.text_content('[data-testid="import-status-msg"]') or ""
+            midi_btns_ok = (
+                page_imp.is_visible('[data-testid="import-export-midi-btn"]')
+                and page_imp.is_visible('[data-testid="export-midi-btn"]')
+            )
+
+            page_imp.click('[data-testid="highway-set-a-btn"]')
+            page_imp.click('[data-testid="highway-play-btn"]')
+            page_imp.wait_for_timeout(1900)
+            page_imp.click('[data-testid="highway-set-b-btn"]')
+            page_imp.click('[data-testid="highway-play-btn"]')
+            page_imp.wait_for_selector('[data-testid="highway-ab-readout"]', timeout=3000)
+            ab_readout = page_imp.text_content('[data-testid="highway-ab-readout"]') or ""
+
+            shot13 = str(SHOTS_DIR / "13-solo-isolation-ab-loop.png")
+            page_imp.screenshot(path=shot13, full_page=True)
+            report["screenshots"].append(shot13)
+
+            page_imp.click('[data-testid="highway-clear-ab-btn"]')
+            ab_cleared = page_imp.locator('[data-testid="highway-ab-readout"]').count() == 0
+
+            report["audits"]["unit9_solo_isolation_trim_ab_midi"] = {
+                "passed": (
+                    ("0.5s" in neg_clip_err or "after Clip Start" in neg_clip_err)
+                    and ("3.0s" in trim_status or "2.9s" in trim_status)
+                    and midi_btns_ok
+                    and ("A–B: Beat" in ab_readout)
+                    and ab_cleared
+                ),
+                "neg_clip_err": neg_clip_err,
+                "trim_status": trim_status,
+                "midi_btns_ok": midi_btns_ok,
+                "ab_readout": ab_readout,
+                "ab_cleared": ab_cleared,
+            }
+
             browser_imp.close()
 
             report["external_requests"] = external_reqs

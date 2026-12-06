@@ -2,13 +2,22 @@ import { sharedAudioEngine } from "../audio/audioEngine";
 import {
   midiToNoteName,
   type ExpectedEvent,
+  type SoloSection,
   type SongDefinition,
   type SongTrack,
 } from "../types/contracts";
+import { formatSecToMMSS } from "./clipRange";
 import { CHORD_CATALOG_24 } from "./fingeringOptimizer";
 
 export type TranscribeModeSetting = "hybrid" | "notes" | "chords" | "bass";
 export type ChannelMixMode = "mono" | "sides";
+export type SplitterChoice = "auto" | "roformer" | "demucs";
+
+export interface ClipTrimOptions {
+  clipStartSec?: number;
+  clipEndSec?: number;
+  splitter?: SplitterChoice;
+}
 
 export const AI_STUDIO_BASE_URL = "http://127.0.0.1:4174";
 
@@ -40,6 +49,63 @@ export interface TranscribeResult {
   coveragePct?: number;
   stemBuffers?: Record<string, AudioBuffer>;
   stemBlobs?: Record<string, Blob>;
+  rawMidiUrl?: string;
+}
+
+export function sliceAudioBuffer(
+  ctx: AudioContext,
+  buffer: AudioBuffer,
+  startSec?: number,
+  endSec?: number
+): AudioBuffer {
+  const sr = buffer.sampleRate;
+  const s0 = Math.max(0, Math.min(buffer.length - 1, Math.round((startSec ?? 0) * sr)));
+  const s1 =
+    endSec !== undefined
+      ? Math.max(s0 + Math.round(sr * 0.5), Math.min(buffer.length, Math.round(endSec * sr)))
+      : buffer.length;
+  const len = Math.max(1, s1 - s0);
+  const out = ctx.createBuffer(buffer.numberOfChannels, len, sr);
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    out.getChannelData(ch).set(buffer.getChannelData(ch).subarray(s0, s0 + len));
+  }
+  return out;
+}
+
+export function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
+  const chCount = buffer.numberOfChannels;
+  const len = buffer.length;
+  const sr = buffer.sampleRate;
+  const dataBytes = len * chCount * 2;
+  const ab = new ArrayBuffer(44 + dataBytes);
+  const dv = new DataView(ab);
+  const writeStr = (off: number, str: string) => {
+    for (let i = 0; i < str.length; i++) dv.setUint8(off + i, str.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  dv.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true);
+  dv.setUint16(22, chCount, true);
+  dv.setUint32(24, sr, true);
+  dv.setUint32(28, sr * chCount * 2, true);
+  dv.setUint16(32, chCount * 2, true);
+  dv.setUint16(34, 16, true);
+  writeStr(36, "data");
+  dv.setUint32(40, dataBytes, true);
+
+  let pos = 44;
+  const chans = Array.from({ length: chCount }, (_, ch) => buffer.getChannelData(ch));
+  for (let i = 0; i < len; i++) {
+    for (let ch = 0; ch < chCount; ch++) {
+      const clamped = Math.max(-1, Math.min(1, chans[ch][i]));
+      dv.setInt16(pos, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+      pos += 2;
+    }
+  }
+  return new Blob([ab], { type: "audio/wav" });
 }
 
 export async function decodeStemBlobsToBuffers(
@@ -238,16 +304,26 @@ export async function transcribeAudioFileMultiTrackWasm(
   channelMode: ChannelMixMode,
   primaryMode: TranscribeModeSetting,
   a4Hz: number,
-  passes = 1
+  passes = 1,
+  options?: ClipTrimOptions
 ): Promise<TranscribeResult & { audioBuffer: AudioBuffer }> {
   const clampedPasses = Math.max(1, Math.min(5, Math.round(passes)));
   const arr = await file.arrayBuffer();
   const ctx = sharedAudioEngine.getAudioContext();
-  const audioBuffer = await ctx.decodeAudioData(arr);
+  const decodedBuffer = await ctx.decodeAudioData(arr);
+  const hasClipTrim = options?.clipStartSec !== undefined || options?.clipEndSec !== undefined;
+  const audioBuffer = hasClipTrim
+    ? sliceAudioBuffer(ctx, decodedBuffer, options?.clipStartSec, options?.clipEndSec)
+    : decodedBuffer;
+  const savedBlob = hasClipTrim ? audioBufferToWavBlob(audioBuffer) : file;
   const wasmBytes = await ensureWasmBytes();
 
   const mono = mixBufferToChannelMode(audioBuffer, channelMode);
-  const title = file.name.replace(/\.[^.]+$/, "");
+  const baseTitle = file.name.replace(/\.[^.]+$/, "");
+  const clipEndLabel = options?.clipEndSec ?? decodedBuffer.duration;
+  const title = hasClipTrim
+    ? `${baseTitle} (${formatSecToMMSS(options?.clipStartSec ?? 0)}–${formatSecToMMSS(clipEndLabel)})`
+    : baseTitle;
 
   const [leadRes, chordRes, bassRes] = await Promise.all([
     transcribeMonoSamplesWithWasm(wasmBytes.slice(0), mono, audioBuffer.sampleRate, a4Hz, "notes", title),
@@ -349,7 +425,7 @@ export async function transcribeAudioFileMultiTrackWasm(
     coveragePct,
     audioBuffer,
     stemBuffers: { full: audioBuffer },
-    stemBlobs: { full: file },
+    stemBlobs: { full: savedBlob },
     song: {
       id: `imported-audio-${Date.now()}`,
       title: title || "Transcribed Song",
@@ -386,13 +462,23 @@ export async function checkAiStudioHealth(): Promise<{
   ok: boolean;
   engine?: string;
   device?: string;
+  splitter?: string;
+  splitters?: string[];
+  roformerReady?: boolean;
 }> {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), 1600);
   try {
     const res = await fetch(`${AI_STUDIO_BASE_URL}/health`, { signal: ctrl.signal });
     if (!res.ok) return { ok: false };
-    return (await res.json()) as { ok: boolean; engine?: string; device?: string };
+    return (await res.json()) as {
+      ok: boolean;
+      engine?: string;
+      device?: string;
+      splitter?: string;
+      splitters?: string[];
+      roformerReady?: boolean;
+    };
   } catch {
     return { ok: false };
   } finally {
@@ -408,9 +494,12 @@ interface AiServerResponse {
   durationSec: number;
   elapsedSec?: number;
   passes?: number;
+  splitter?: string;
   recoveredGapNotes?: number;
   guitarCoveragePct?: number;
   engine: string;
+  soloSections?: SoloSection[];
+  midiUrl?: string | null;
   stems: Record<string, string>;
   tracks: SongTrack[];
   error?: string;
@@ -418,17 +507,29 @@ interface AiServerResponse {
 
 export async function transcribeAudioFileWithAiStudio(
   file: File,
-  passes = 1
+  passes = 1,
+  options?: ClipTrimOptions
 ): Promise<TranscribeResult & { audioBuffer: AudioBuffer }> {
   const clampedPasses = Math.max(1, Math.min(5, Math.round(passes)));
   const raw = await file.arrayBuffer();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/octet-stream",
+    "X-Filename": encodeURIComponent(file.name),
+    "X-Passes": String(clampedPasses),
+  };
+  if (options?.clipStartSec !== undefined && Number.isFinite(options.clipStartSec)) {
+    headers["X-Clip-Start"] = String(options.clipStartSec);
+  }
+  if (options?.clipEndSec !== undefined && Number.isFinite(options.clipEndSec)) {
+    headers["X-Clip-End"] = String(options.clipEndSec);
+  }
+  if (options?.splitter) {
+    headers["X-Splitter"] = options.splitter;
+  }
+
   const res = await fetch(`${AI_STUDIO_BASE_URL}/api/separate-and-transcribe`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/octet-stream",
-      "X-Filename": encodeURIComponent(file.name),
-      "X-Passes": String(clampedPasses),
-    },
+    headers,
     body: raw,
   });
 
@@ -484,9 +585,10 @@ export async function transcribeAudioFileWithAiStudio(
     passes: data.passes ?? clampedPasses,
     recoveredGapNotes: data.recoveredGapNotes ?? 0,
     coveragePct: data.guitarCoveragePct,
-    audioBuffer: stemBuffers.guitar ?? stemBuffers.full ?? Object.values(stemBuffers)[0],
+    audioBuffer: stemBuffers.lead_solo ?? stemBuffers.guitar ?? stemBuffers.full ?? Object.values(stemBuffers)[0],
     stemBuffers,
     stemBlobs,
+    rawMidiUrl: data.midiUrl ? `${AI_STUDIO_BASE_URL}${data.midiUrl}` : undefined,
     song: {
       id: `imported-ai-${Date.now()}`,
       title: data.title || file.name.replace(/\.[^.]+$/, ""),
@@ -499,6 +601,7 @@ export async function transcribeAudioFileWithAiStudio(
       events: active?.events ?? [],
       tracks,
       activeTrackId: active?.id,
+      soloSections: data.soloSections ?? [],
       availableStems: Object.keys(stemBlobs),
       rightsMetadata: {
         author: "User Imported",

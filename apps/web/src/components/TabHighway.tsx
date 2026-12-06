@@ -6,8 +6,8 @@ import {
   playSynthPluck,
   setMasterVolume,
 } from "../audio/guitarSynth";
-import { computeAudioSyncedBeat, reanchorPlaybackClock } from "../audio/playbackClock";
-import type { Assessment, ExpectedEvent } from "../types/contracts";
+import { computeAudioSyncedBeat, reanchorPlaybackClock, computeLoopBounds } from "../audio/playbackClock";
+import type { Assessment, ExpectedEvent, SoloSection } from "../types/contracts";
 import { StaffNotation } from "./StaffNotation";
 
 // Tablature convention NEVER flips vertically in left-handed mode: always high e at top .. low E at bottom.
@@ -28,6 +28,7 @@ interface TabHighwayProps {
   countInBeats: number;
   assessmentsById: Record<string, Assessment>;
   backingAudioBuffer?: AudioBuffer | null;
+  soloSections?: SoloSection[];
   defaultGuideSound?: boolean;
   defaultViewMode?: HighwayViewMode;
   volume?: number; // 0..1
@@ -35,6 +36,7 @@ interface TabHighwayProps {
   showHeadphoneHint?: boolean;
   onVolumeChange?: (volume: number) => void;
   onExportMusicXml?: () => void;
+  onExportMidi?: () => void;
   onClockTick?: (beat: number, elapsedMs: number, isCountIn: boolean) => void;
   onFinished?: () => void;
   onResetRun?: () => void;
@@ -46,6 +48,7 @@ export function TabHighway({
   countInBeats,
   assessmentsById,
   backingAudioBuffer = null,
+  soloSections,
   defaultGuideSound = false,
   defaultViewMode = "tab",
   volume = 0.75,
@@ -53,6 +56,7 @@ export function TabHighway({
   showHeadphoneHint = false,
   onVolumeChange,
   onExportMusicXml,
+  onExportMidi,
   onClockTick,
   onFinished,
   onResetRun,
@@ -62,6 +66,8 @@ export function TabHighway({
   const [vol, setVol] = useState(() => Math.round(Math.max(0, Math.min(1, volume)) * 100));
   const [viewMode, setViewMode] = useState<HighwayViewMode>(defaultViewMode);
   const [loopEnabled, setLoopEnabled] = useState(false);
+  const [loopA, setLoopA] = useState<number | null>(null);
+  const [loopB, setLoopB] = useState<number | null>(null);
   const [guideSound, setGuideSound] = useState(defaultGuideSound);
   const [songAudioOn, setSongAudioOn] = useState(true);
   const [metronomeOn, setMetronomeOn] = useState(() => !backingAudioBuffer);
@@ -87,6 +93,8 @@ export function TabHighway({
   const guideSoundRef = useRef(guideSound);
   const songAudioOnRef = useRef(songAudioOn);
   const loopEnabledRef = useRef(loopEnabled);
+  const loopARef = useRef(loopA);
+  const loopBRef = useRef(loopB);
   const metronomeOnRef = useRef(metronomeOn);
   const a4HzRef = useRef(a4Hz);
 
@@ -96,6 +104,8 @@ export function TabHighway({
   guideSoundRef.current = guideSound;
   songAudioOnRef.current = songAudioOn;
   loopEnabledRef.current = loopEnabled;
+  loopARef.current = loopA;
+  loopBRef.current = loopB;
   metronomeOnRef.current = metronomeOn;
   a4HzRef.current = a4Hz;
 
@@ -240,6 +250,8 @@ export function TabHighway({
     lastClickedBeatRef.current = Math.floor(-countInBeats) - 1;
     triggeredEventsRef.current.clear();
     finishedSentRef.current = false;
+    setLoopA(null);
+    setLoopB(null);
     stopBackingAudio();
     setCurrentBeat(-countInBeats);
   }, [countInBeats, events, stopBackingAudio]);
@@ -320,28 +332,34 @@ export function TabHighway({
           }
         }
 
-        if (next >= maxBeat) {
-          if (loopEnabledRef.current) {
-            next = 0;
-            lastClickedBeatRef.current = -1;
-            triggeredEventsRef.current.clear();
-            stopBackingAudio();
-            if (backingAudioBuffer && songAudioOnRef.current && speedPercentRef.current >= 5) {
-              void startBackingAudioAtBeat(0);
-            }
-            onResetRun?.();
-          } else {
-            next = maxBeat;
-            beatRef.current = next;
-            setCurrentBeat(next);
-            setPlaying(false);
-            stopBackingAudio();
-            if (!finishedSentRef.current) {
-              finishedSentRef.current = true;
-              onFinished?.();
-            }
-            return;
+        const loopBounds = computeLoopBounds(
+          loopEnabledRef.current,
+          loopARef.current,
+          loopBRef.current,
+          maxBeat
+        );
+        if (loopBounds.active && next >= loopBounds.endBeat) {
+          next = loopBounds.startBeat;
+          lastClickedBeatRef.current = Math.floor(loopBounds.startBeat) - 1;
+          triggeredEventsRef.current = new Set(
+            events.filter((e) => e.startBeat < loopBounds.startBeat).map((e) => e.id)
+          );
+          stopBackingAudio();
+          if (backingAudioBuffer && songAudioOnRef.current && speedPercentRef.current >= 5) {
+            void startBackingAudioAtBeat(loopBounds.startBeat);
           }
+          onResetRun?.();
+        } else if (!loopBounds.active && next >= maxBeat) {
+          next = maxBeat;
+          beatRef.current = next;
+          setCurrentBeat(next);
+          setPlaying(false);
+          stopBackingAudio();
+          if (!finishedSentRef.current) {
+            finishedSentRef.current = true;
+            onFinished?.();
+          }
+          return;
         }
 
         beatRef.current = next;
@@ -392,6 +410,35 @@ export function TabHighway({
     if (playing) {
       void startBackingAudioAtBeat(val);
     }
+  };
+
+  const handleSetLoopA = () => {
+    const nextA = Math.max(0, Number(beatRef.current.toFixed(2)));
+    setLoopA(nextA);
+    if (loopB !== null && loopB <= nextA + 0.25) {
+      setLoopB(null);
+    }
+  };
+
+  const handleSetLoopB = () => {
+    const nextB = Math.max(0.5, Number(beatRef.current.toFixed(2)));
+    if (loopA === null || loopA >= nextB - 0.25) {
+      setLoopA(Math.max(0, Number((nextB - 4).toFixed(2))));
+    }
+    setLoopB(nextB);
+    setLoopEnabled(true);
+  };
+
+  const handleClearAB = () => {
+    setLoopA(null);
+    setLoopB(null);
+  };
+
+  const handleJumpToSolo = (s: SoloSection) => {
+    setLoopA(s.startBeat);
+    setLoopB(s.endBeat);
+    setLoopEnabled(true);
+    handleSeek(s.startBeat);
   };
 
   const handleAuditionEvent = useCallback(
@@ -510,8 +557,34 @@ export function TabHighway({
               Export MusicXML
             </button>
           )}
+          {onExportMidi && (
+            <button
+              type="button"
+              onClick={onExportMidi}
+              data-testid="export-midi-btn"
+            >
+              Export MIDI (.mid)
+            </button>
+          )}
         </div>
       </div>
+
+      {soloSections && soloSections.length > 0 && (
+        <div className="ff-row" data-testid="solo-sections-bar" role="group" aria-label="Detected guitar solos">
+          <span className="ff-tag">SOLO JUMPS (A–B LOOP):</span>
+          {soloSections.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className={loopEnabled && loopA === s.startBeat && loopB === s.endBeat ? "active" : ""}
+              onClick={() => handleJumpToSolo(s)}
+              data-testid={`solo-jump-${s.id}`}
+            >
+              {s.label} · {s.noteCount} notes
+            </button>
+          ))}
+        </div>
+      )}
 
       {showHeadphoneHint && guideSound && (
         <small className="ff-muted">
@@ -559,6 +632,34 @@ export function TabHighway({
                 />
               );
             })}
+
+            {/* Optional A-B loop span overlay */}
+            {loopA !== null && loopB !== null && loopB > loopA && (() => {
+              const rawAx = playLineX + (loopA - currentBeat) * pxPerBeat;
+              const rawBx = playLineX + (loopB - currentBeat) * pxPerBeat;
+              const x1 = Math.max(56, rawAx);
+              const x2 = Math.min(764, rawBx);
+              if (x2 <= 56 || x1 >= 764) return null;
+              return (
+                <g>
+                  {x2 > x1 && (
+                    <rect x={x1} y={32} width={x2 - x1} height={200} fill="#2dd4bf" fillOpacity={0.09} />
+                  )}
+                  {rawAx >= 56 && rawAx <= 764 && (
+                    <>
+                      <line x1={rawAx} y1={32} x2={rawAx} y2={232} stroke="#fbbf24" strokeDasharray="5 3" strokeWidth={2} />
+                      <text x={rawAx + 6} y={44} fill="#fbbf24" fontSize={11} fontWeight={800}>A</text>
+                    </>
+                  )}
+                  {rawBx >= 56 && rawBx <= 764 && (
+                    <>
+                      <line x1={rawBx} y1={32} x2={rawBx} y2={232} stroke="#fbbf24" strokeDasharray="5 3" strokeWidth={2} />
+                      <text x={rawBx - 12} y={44} fill="#fbbf24" fontSize={11} fontWeight={800}>B</text>
+                    </>
+                  )}
+                </g>
+              );
+            })()}
 
             {/* 6 Tab Lanes (high e always on top!) */}
             {TAB_LANES.map((lane, i) => {
@@ -780,6 +881,34 @@ export function TabHighway({
           >
             {loopEnabled ? "Loop: On" : "Loop: Off"}
           </button>
+          <button
+            type="button"
+            onClick={handleSetLoopA}
+            data-testid="highway-set-a-btn"
+          >
+            Set A
+          </button>
+          <button
+            type="button"
+            onClick={handleSetLoopB}
+            data-testid="highway-set-b-btn"
+          >
+            Set B
+          </button>
+          {(loopA !== null || loopB !== null) && (
+            <>
+              <span className="ff-badge" data-testid="highway-ab-readout">
+                A–B: Beat {loopA !== null ? loopA.toFixed(1) : "?"}–{loopB !== null ? loopB.toFixed(1) : "?"}
+              </span>
+              <button
+                type="button"
+                onClick={handleClearAB}
+                data-testid="highway-clear-ab-btn"
+              >
+                Clear A–B
+              </button>
+            </>
+          )}
           <button
             type="button"
             className={guideSound ? "active" : ""}

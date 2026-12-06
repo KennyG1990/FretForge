@@ -11,7 +11,7 @@ from typing import Any
 
 OWNER = "KennyG1990"
 REPO = f"{OWNER}/FretForge"
-MARKER = "<!-- fretforge-sync-unit8 -->"
+MARKER = "<!-- fretforge-sync-unit9 -->"
 
 COMMIT_REFS = (
     "Commits on `main`: `30b0f0d` (North Star & workflow docs), "
@@ -19,7 +19,7 @@ COMMIT_REFS = (
     "`853456b` (0-100% volume/speed sliders, Treble Clef 8vb notation, MusicXML export, NotationTrainer), "
     "`53fdde6` (multi-track HPSS WASM + Local AI 6-stem Demucs/BasicPitch `:4174` + IndexedDB stem persistence), "
     "`c45ccbc` (multi-pass Demucs shifts, per-section guitar/other/piano gap recovery, sustain tails, and segmented `docs/specs/`), "
-    "`e13d5c8` (README/sync GitHub docs alignment), `a718f8e` (Unit 7: 245 Hz HPF Mid solo isolation, Viterbi key prior, 1/8-beat shred grid, separate Piano track), plus Unit 8 (RTX 5070 CUDA YourMT3+ MoE full-mix + Demucs-guided bend recovery + Web Audio hardware clock sync). "
+    "`e13d5c8` (README/sync GitHub docs alignment), `a718f8e` (Unit 7: 245 Hz HPF Mid solo isolation, Viterbi key prior, 1/8-beat shred grid, separate Piano track), `1f32aac` (Unit 8: RTX 5070 CUDA YourMT3+ MoE full-mix + Demucs-guided bend recovery + Web Audio hardware clock sync), plus Unit 9 (BS-RoFormer-SW 6-stem CUDA, Mid/Side center-solo `lead_solo.wav`, Clip-Trim, Solo Jump Chips, A-B Loop, `Solos Only` track & SMF `.mid` export). "
     "See `docs/NORTH-STAR.md`, `docs/specs/INDEX.md`, `evidence/m0-dsp-benchmark.json`, and `evidence/e2e-browser-report.json`."
 )
 
@@ -141,11 +141,11 @@ PARTIAL_OPEN_COMMENTS: dict[int, str] = {
         + COMMIT_REFS
     ),
     15: (
-        "**Status: PARTIAL (Pulled forward from M3) — RTX 5070 CUDA `YourMT3+ MoE` Multi-Track Audio-to-Tab, Demucs-Guided Bend Recovery & `AudioContext.currentTime` Clock Sync VERIFIED; physical guitar/ear check remains**\n\n"
-        "- **Verified:** Rust WASM HPSS multi-track extractor (`Lead Guitar / Solo`, `Rhythm Chords`, `Bass Line`, `8/8` riff + `6/8` full-band solo + `0` silence/noise), "
-        "Local AI 6-Stem Studio (`127.0.0.1:4174` on `.venv_gpu` `NVIDIA GeForce RTX 5070`, `htdemucs_6s` shift-equivariance + full-mix `YourMT3+ MoE` `bfloat16` + dual-offset `+1.024s` consensus at `Accuracy Passes >= 2` + Demucs-guided non-vocal bend recovery + Krumhansl-Schmuckler key prior + Viterbi continuity + `Basic Pitch` ONNX synthetic/CPU fallback + separate `Piano / Keys` track + `guitar_plus_other` stem: `8/8` fixture solo matched, `95.0%–100.0%` F#m & `74.8%` guitar coverage across uploaded rock solos `Solo 1..3b`), "
-        "IndexedDB stem persistence (`audioBlobStore.ts`), `AudioContext.currentTime`-synced `TabHighway` with non-restarting Volume/Speed sliders & default-off backing `Click: On/Off`, ASCII Tab / Standard MIDI / MusicXML import & export (`22/22` Vitest, `438.60 kB` bundle), "
-        "and Chrome E2E Audits 6-11 (`12/12` passed, `evidence/screenshots/07, 08, 11, 12`). See `docs/specs/unit-06-multipass-gap-recovery.md`, `docs/specs/unit-07-solo-isolation-viterbi-key.md`, and `docs/specs/unit-08-gpu-yourmt3-sync.md`.\n"
+        "**Status: PARTIAL (Pulled forward from M3) — `BS-RoFormer-SW` + RTX 5070 `YourMT3+ MoE`, Solo Isolation (`lead_solo`, Clip-Trim, Solo Jump Chips, A–B Loop, `Solos Only`), SMF `.mid` Export & `AudioContext.currentTime` Clock Sync VERIFIED; physical guitar/ear check remains**\n\n"
+        "- **Verified:** Rust WASM HPSS multi-track extractor (`Lead Guitar / Solo`, `Rhythm Chords`, `Bass Line`, `8/8` riff + `6/8` full-band solo + `0` silence/noise + client Clip-Trim slicing), "
+        "Local AI 6-Stem Studio (`127.0.0.1:4174` on `.venv_gpu` `NVIDIA GeForce RTX 5070`, `BS-RoFormer-SW` CUDA `float16` + `htdemucs_6s` fallback + full-mix `YourMT3+ MoE` `bfloat16` + dual-offset `+1.024s` consensus at `Accuracy Passes >= 2` + `lead_solo` Mid/Side center mask + auto `soloSections` & `Solos Only` track + raw 26-track `.mid` export + `X-Clip-Start`/`X-Clip-End` trim: `8/8` fixture solo matched, `Intro` `0` bleed, `95.0%–100.0%` F#m across `Solo 1..3b`), "
+        "IndexedDB stem persistence (`audioBlobStore.ts`), `AudioContext.currentTime`-synced `TabHighway` with Solo Jump Chips, A–B Section Loop, non-restarting Volume/Speed sliders & default-off backing `Click: On/Off`, offline multi-track Standard MIDI / ASCII Tab / MusicXML import & export (`25/25` Vitest, `448.90 kB` bundle), "
+        "and Chrome E2E Audits 6-13 (`13/13` passed, `evidence/screenshots/07, 08, 11, 12, 13`). See `docs/specs/unit-06-multipass-gap-recovery.md` through `docs/specs/unit-09-solo-isolation.md`.\n"
         "- **Honest boundaries:** Spotify DRM ripping and bundled YouTube downloading (`yt-dlp`) are intentionally excluded per ToS/DRM (optional YouTube reference links supported).\n"
         "- **Remaining gate:** Live human audition with physical guitar + speakers.\n\n"
         + COMMIT_REFS
@@ -167,8 +167,8 @@ PARTIAL_OPEN_COMMENTS: dict[int, str] = {
 }
 
 OPS_01_COMMENT = (
-    "**Status update from `main` (Units 1–8):**\n\n"
-    "- Segmented GitHub documentation live under `docs/specs/INDEX.md`, `docs/specs/unit-06-multipass-gap-recovery.md`, `docs/specs/unit-07-solo-isolation-viterbi-key.md`, and `docs/specs/unit-08-gpu-yourmt3-sync.md` alongside `docs/NORTH-STAR.md`, `README.md`, `PROJECT-ADAPTER.md`, `CAPABILITY-MAP.md`, and `docs/WORK-LOG.md`.\n"
+    "**Status update from `main` (Units 1–9):**\n\n"
+    "- Segmented GitHub documentation live under `docs/specs/INDEX.md`, `docs/specs/unit-06-multipass-gap-recovery.md`, `docs/specs/unit-07-solo-isolation-viterbi-key.md`, `docs/specs/unit-08-gpu-yourmt3-sync.md`, and `docs/specs/unit-09-solo-isolation.md` alongside `docs/NORTH-STAR.md`, `README.md`, `PROJECT-ADAPTER.md`, `CAPABILITY-MAP.md`, and `docs/WORK-LOG.md`.\n"
     "- Monolithic `BACKLOG.md` and `SESSION-HANDOFF.md` frozen; all active task specs live segmented in GitHub under `docs/specs/`.\n"
     "- Issue tracker synced via `scripts/sync_github_tracker.py` after `gh auth login`; see `bootstrap.py` for private Projects v2 linkage.\n\n"
     + COMMIT_REFS

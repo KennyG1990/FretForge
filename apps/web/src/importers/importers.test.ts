@@ -6,6 +6,8 @@ import { parseAsciiTab } from "./asciiTabParser";
 import { transcribeMonoSamplesWithWasm } from "./audioTranscriber";
 import { foldToGuitarRange, optimizeFingering } from "./fingeringOptimizer";
 import { midiTrackToSong, parseMidiFile } from "./midiParser";
+import { exportSongToMidiBytes } from "./midiExporter";
+import { formatSecToMMSS, parseTimeToSec, validateClipRange } from "./clipRange";
 import { parseMusicXml } from "./musicXmlParser";
 
 function decodeWav16Mono(bytes: Uint8Array): { sampleRate: number; samples: Float32Array } {
@@ -218,5 +220,59 @@ E|---0--------|
     const loaded = loadProfileState();
     expect(loaded.customSongs.length).toBe(1);
     expect(loaded.customSongs[0].title).toBe("Saved Em");
+  });
+
+  it("parses and validates optional clip trim Start/End ranges cleanly (Unit 9)", () => {
+    expect(parseTimeToSec("")).toBeNull();
+    expect(parseTimeToSec("125")).toBe(125);
+    expect(parseTimeToSec("2:05")).toBe(125);
+    expect(parseTimeToSec("2:05.5")).toBeCloseTo(125.5, 4);
+    expect(Number.isNaN(parseTimeToSec("abc"))).toBe(true);
+    expect(Number.isNaN(parseTimeToSec("-5"))).toBe(true);
+    expect(formatSecToMMSS(125)).toBe("2:05");
+
+    expect(validateClipRange("", "", 293.5)).toEqual({ ok: true });
+    expect(validateClipRange("2:05", "2:26", 293.5)).toEqual({
+      ok: true,
+      startSec: 125,
+      endSec: 146,
+    });
+    expect(validateClipRange("5:00", "2:00", 293.5).ok).toBe(false);
+    expect(validateClipRange("2:10", "2:05", 293.5).ok).toBe(false);
+    expect(validateClipRange("abc", "2:26", 293.5).ok).toBe(false);
+  });
+
+  it("encodes multi-track SongDefinition to SMF MIDI and round-trips via parseMidiFile (Unit 9)", () => {
+    const parsed = parseMidiFile(buildMinimalMidi());
+    expect(parsed.ok).toBe(true);
+    const baseSong = midiTrackToSong(parsed, 0, "Roundtrip Solo");
+    baseSong.tracks = [
+      {
+        id: "lead",
+        name: "Guitar Lead",
+        role: "lead",
+        events: baseSong.events,
+      },
+      {
+        id: "bass",
+        name: "Bass",
+        role: "bass",
+        events: [
+          {
+            ...baseSong.events[0],
+            id: "b1",
+            midiPitches: [40],
+          },
+        ],
+      },
+    ];
+
+    const midiBytes = exportSongToMidiBytes(baseSong);
+    const re = parseMidiFile(midiBytes.buffer as ArrayBuffer);
+    expect(re.ok).toBe(true);
+    expect(re.bpm).toBe(100);
+    expect(re.tracks.length).toBe(2);
+    expect(re.tracks[0].notes.map((n) => n.midi)).toEqual([40, 43, 47]);
+    expect(re.tracks[1].notes.map((n) => n.midi)).toEqual([40]);
   });
 });

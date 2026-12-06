@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState } from "react";
 import { TabHighway } from "../components/TabHighway";
 import { ORIGINAL_SONGS } from "../content/curriculum";
 import { decodeStemBlobsToBuffers } from "../importers/audioTranscriber";
+import { downloadMidiFile, exportSongToMidiBytes } from "../importers/midiExporter";
 import { downloadTextFile, exportSongToMusicXml } from "../music/notation";
 import { loadAudioAsset } from "../storage/audioBlobStore";
 import type { Lesson, SongDefinition } from "../types/contracts";
 
 const STEM_LABELS: Record<string, string> = {
   full: "Original Full Song",
+  lead_solo: "Isolated Lead Solo (Center-Extracted)",
   guitar: "Isolated Guitar Stem",
   guitar_plus_other: "Guitar + Lead Residual (Guitar + Other)",
   backing_no_guitar: "Backing Track (Guitar Muted)",
@@ -89,8 +91,11 @@ export function SongsScreen({
       const bufs = await decodeStemBlobsToBuffers(blobs);
       if (cancelled) return;
       setStemBuffers(bufs);
+      const activeTrk =
+        freePlaySong.tracks?.find((t) => t.id === freePlaySong.activeTrackId) ?? freePlaySong.tracks?.[0];
       const preferred =
-        bufs.guitar ? "guitar" : bufs.full ? "full" : Object.keys(bufs)[0] ?? "full";
+        (activeTrk?.stemKey && bufs[activeTrk.stemKey] ? activeTrk.stemKey : undefined) ??
+        (bufs.guitar ? "guitar" : bufs.full ? "full" : Object.keys(bufs)[0] ?? "full");
       setSelectedStemKey(preferred);
     })();
     return () => {
@@ -118,6 +123,12 @@ export function SongsScreen({
     const xml = exportSongToMusicXml({ ...song, events: eventsToExport });
     const safeName = song.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || song.id;
     downloadTextFile(`${safeName}.musicxml`, xml);
+  };
+
+  const handleExportSongMidi = (song: SongDefinition, eventsToExport = song.events) => {
+    const bytes = exportSongToMidiBytes({ ...song, events: eventsToExport });
+    const safeName = song.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || song.id;
+    downloadMidiFile(`${safeName}.mid`, bytes);
   };
 
   if (freePlaySong) {
@@ -201,12 +212,14 @@ export function SongsScreen({
           countInBeats={4}
           assessmentsById={{}}
           backingAudioBuffer={activeBackingBuffer}
+          soloSections={freePlaySong.soloSections}
           defaultGuideSound={true}
           defaultViewMode="both"
           volume={playbackVolume}
           a4Hz={a4Hz}
           onVolumeChange={onChangeVolume}
           onExportMusicXml={() => handleExportSongXml(freePlaySong, activeEvents)}
+          onExportMidi={() => handleExportSongMidi(freePlaySong, activeEvents)}
         />
       </section>
     );

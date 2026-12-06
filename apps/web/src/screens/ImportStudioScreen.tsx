@@ -7,8 +7,11 @@ import {
   transcribeAudioFileMultiTrackWasm,
   transcribeAudioFileWithAiStudio,
   type ChannelMixMode,
+  type SplitterChoice,
   type TranscribeModeSetting,
 } from "../importers/audioTranscriber";
+import { formatSecToMMSS, validateClipRange } from "../importers/clipRange";
+import { downloadMidiFile, exportSongToMidiBytes } from "../importers/midiExporter";
 import {
   midiTrackToSong,
   parseMidiFile,
@@ -34,6 +37,7 @@ E|--0-------------|`;
 
 const STEM_LABELS: Record<string, string> = {
   full: "Original Full Song",
+  lead_solo: "Isolated Lead Solo (Center-Extracted)",
   guitar: "Isolated Guitar Stem",
   guitar_plus_other: "Guitar + Lead Residual (Guitar + Other)",
   backing_no_guitar: "Backing Track (Guitar Muted)",
@@ -71,12 +75,17 @@ export function ImportStudioScreen({
 
   // Audio-to-Tab state
   const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [audioDurationSec, setAudioDurationSec] = useState<number | null>(null);
+  const [clipStartRaw, setClipStartRaw] = useState<string>("");
+  const [clipEndRaw, setClipEndRaw] = useState<string>("");
   const [engineChoice, setEngineChoice] = useState<AudioEngineChoice>("wasm");
+  const [splitterChoice, setSplitterChoice] = useState<SplitterChoice>("auto");
   const [passes, setPasses] = useState<number>(1);
   const [aiHealthNote, setAiHealthNote] = useState<string | null>(null);
   const [channelMix, setChannelMix] = useState<ChannelMixMode>("mono");
   const [transcribeMode, setTranscribeMode] = useState<TranscribeModeSetting>("hybrid");
   const [uncertainCount, setUncertainCount] = useState(0);
+  const [rawMidiUrl, setRawMidiUrl] = useState<string | null>(null);
 
   // ASCII Tab state
   const [asciiTitle, setAsciiTitle] = useState("My Practice Riff");
@@ -98,7 +107,7 @@ export function ImportStudioScreen({
       setEngineChoice("ai");
       setPasses((p) => (p === 1 ? 2 : p));
       setAiHealthNote(
-        `AI 6-Stem Studio Ready (${res.engine ?? "htdemucs_6s + YourMT3+"}). Ready to split stems!`
+        `AI 6-Stem Studio Ready (${res.engine ?? "BS-RoFormer-SW + YourMT3+"}). Ready to isolate & transcribe!`
       );
     } else {
       setAiHealthNote(
@@ -112,31 +121,47 @@ export function ImportStudioScreen({
       setErrorMessage("Choose an MP3, WAV, OGG, M4A, or FLAC audio file first.");
       return;
     }
+    const clipCheck = validateClipRange(clipStartRaw, clipEndRaw, audioDurationSec ?? undefined);
+    if (!clipCheck.ok) {
+      setErrorMessage(clipCheck.error ?? "Invalid clip trim range.");
+      return;
+    }
+    const trimOpts = {
+      clipStartSec: clipCheck.startSec,
+      clipEndSec: clipCheck.endSec,
+      splitter: splitterChoice,
+    };
     setBusy(true);
     setErrorMessage(null);
+    setRawMidiUrl(null);
     setStatusMessage(
       engineChoice === "ai"
-        ? `Running ${passes} accuracy pass(es): Demucs 6-stem isolation + YourMT3+ / AI transcription — please wait...`
+        ? `Running ${passes} accuracy pass(es): ${splitterChoice === "demucs" ? "Demucs" : "RoFormer / Demucs"} 6-stem isolation + YourMT3+ transcription — please wait...`
         : `Running ${passes} pass(es): extracting Lead Solo, Rhythm Chords & Bass offline in Rust WASM...`
     );
     try {
       const res =
         engineChoice === "ai"
-          ? await transcribeAudioFileWithAiStudio(audioFile, passes)
+          ? await transcribeAudioFileWithAiStudio(audioFile, passes, trimOpts)
           : await transcribeAudioFileMultiTrackWasm(
               audioFile,
               channelMix,
               transcribeMode,
               a4Hz,
-              passes
+              passes,
+              trimOpts
             );
 
       const nextBuffers = res.stemBuffers ?? (res.audioBuffer ? { full: res.audioBuffer } : {});
       const nextBlobs = res.stemBlobs ?? {};
       setStemBuffers(nextBuffers);
       setStemBlobs(nextBlobs);
+      setRawMidiUrl(res.rawMidiUrl ?? null);
 
-      const defaultStem = nextBuffers.guitar ? "guitar" : nextBuffers.full ? "full" : Object.keys(nextBuffers)[0] ?? "full";
+      const activeTrk = res.song.tracks?.find((t) => t.id === res.song.activeTrackId);
+      const defaultStem =
+        (activeTrk?.stemKey && nextBuffers[activeTrk.stemKey] ? activeTrk.stemKey : undefined) ??
+        (nextBuffers.guitar ? "guitar" : nextBuffers.full ? "full" : Object.keys(nextBuffers)[0] ?? "full");
       setSelectedStemKey(defaultStem);
       setUncertainCount(res.uncertainCount);
 
@@ -186,6 +211,7 @@ export function ImportStudioScreen({
     setErrorMessage(null);
     setStemBuffers({});
     setStemBlobs({});
+    setRawMidiUrl(null);
     setUncertainCount(0);
     const res = parseAsciiTab(asciiText, asciiTitle, asciiBpm);
     if (!res.ok || !res.song) {
@@ -206,6 +232,7 @@ export function ImportStudioScreen({
     setStatusMessage(null);
     setStemBuffers({});
     setStemBlobs({});
+    setRawMidiUrl(null);
     setUncertainCount(0);
     const lower = file.name.toLowerCase();
 
@@ -331,6 +358,20 @@ export function ImportStudioScreen({
     }
   };
 
+  const handleExportMidi = () => {
+    if (!draftSong || draftSong.events.length === 0) return;
+    try {
+      const bytes = exportSongToMidiBytes(draftSong);
+      const slug =
+        draftSong.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") ||
+        "fretforge-export";
+      downloadMidiFile(`${slug}.mid`, bytes);
+      setStatusMessage(`Exported "${draftSong.title}" to Standard MIDI (.mid).`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to export MIDI.");
+    }
+  };
+
   const handleSaveSong = async () => {
     if (!draftSong || draftSong.events.length === 0) return;
     let audioAssetId = draftSong.audioAssetId;
@@ -425,10 +466,30 @@ export function ImportStudioScreen({
                 onChange={(e) => {
                   const f = e.target.files?.[0] ?? null;
                   setAudioFile(f);
+                  setAudioDurationSec(null);
+                  setClipStartRaw("");
+                  setClipEndRaw("");
                   setErrorMessage(null);
                   setStatusMessage(f ? `Ready to separate and transcribe "${f.name}".` : null);
+                  if (f) {
+                    const objUrl = URL.createObjectURL(f);
+                    const aud = new Audio();
+                    aud.onloadedmetadata = () => {
+                      if (Number.isFinite(aud.duration) && aud.duration > 0) {
+                        setAudioDurationSec(aud.duration);
+                      }
+                      URL.revokeObjectURL(objUrl);
+                    };
+                    aud.onerror = () => URL.revokeObjectURL(objUrl);
+                    aud.src = objUrl;
+                  }
                 }}
               />
+              {audioDurationSec !== null && (
+                <small className="ff-muted" data-testid="import-audio-duration">
+                  Song length: {formatSecToMMSS(audioDurationSec)}
+                </small>
+              )}
             </div>
 
             <div className="ff-tile">
@@ -446,8 +507,35 @@ export function ImportStudioScreen({
                 data-testid="import-engine-select"
               >
                 <option value="wasm">Fast Multi-Track WASM (Instant Offline · Lead Solo + Chords + Bass)</option>
-                <option value="ai">Local AI 6-Stem Studio (Demucs + YourMT3+ GPU · True Guitar Stem)</option>
+                <option value="ai">Local AI 6-Stem Studio (BS-RoFormer-SW / Demucs + YourMT3+ GPU)</option>
               </select>
+            </div>
+
+            <div className="ff-tile">
+              <label htmlFor="audio-clip-start">Solo / Clip Trim (Optional Start–End, e.g. 2:05 – 2:26)</label>
+              <div className="ff-row">
+                <input
+                  id="audio-clip-start"
+                  type="text"
+                  aria-label="Clip start time"
+                  placeholder="0:00"
+                  value={clipStartRaw}
+                  onChange={(e) => setClipStartRaw(e.target.value)}
+                  data-testid="import-clip-start"
+                  style={{ width: 96 }}
+                />
+                <span>–</span>
+                <input
+                  id="audio-clip-end"
+                  type="text"
+                  aria-label="Clip end time"
+                  placeholder={audioDurationSec ? formatSecToMMSS(audioDurationSec) : "Full song"}
+                  value={clipEndRaw}
+                  onChange={(e) => setClipEndRaw(e.target.value)}
+                  data-testid="import-clip-end"
+                  style={{ width: 108 }}
+                />
+              </div>
             </div>
 
             <div className="ff-tile">
@@ -459,11 +547,27 @@ export function ImportStudioScreen({
                 data-testid="import-passes-select"
               >
                 <option value={1}>1 Pass — Fast (1× speed)</option>
-                <option value={2}>2 Passes — Balanced (Recommended · Demucs 2× shifts + dual-offset consensus)</option>
-                <option value={3}>3 Passes — Deep (Demucs 3× shifts + dual-offset consensus)</option>
-                <option value={5}>5 Passes — Studio Max (Demucs 5× shifts + dual-offset consensus)</option>
+                <option value={2}>2 Passes — Balanced (Recommended · dual-offset consensus)</option>
+                <option value={3}>3 Passes — Deep (3× overlap + dual-offset consensus)</option>
+                <option value={5}>5 Passes — Studio Max (5× shifts + dual-offset consensus)</option>
               </select>
             </div>
+
+            {engineChoice === "ai" && (
+              <div className="ff-tile">
+                <label htmlFor="audio-splitter-select">Stem Splitter Model</label>
+                <select
+                  id="audio-splitter-select"
+                  value={splitterChoice}
+                  onChange={(e) => setSplitterChoice(e.target.value as SplitterChoice)}
+                  data-testid="import-splitter-select"
+                >
+                  <option value="auto">Auto (BS-RoFormer-SW GPU if ready, else Demucs v4)</option>
+                  <option value="roformer">BS-RoFormer-SW (Cleaner GPU Guitar Isolation)</option>
+                  <option value="demucs">Demucs v4 (htdemucs_6s Classic)</option>
+                </select>
+              </div>
+            )}
 
             {engineChoice === "wasm" && (
               <>
@@ -674,6 +778,25 @@ export function ImportStudioScreen({
                 <button
                   type="button"
                   disabled={draftSong.events.length === 0}
+                  onClick={handleExportMidi}
+                  data-testid="import-export-midi-btn"
+                >
+                  Export MIDI (.mid)
+                </button>
+                {rawMidiUrl && (
+                  <a
+                    href={rawMidiUrl}
+                    download="transcription.mid"
+                    className="ff-badge"
+                    style={{ textDecoration: "none", padding: "8px 12px" }}
+                    data-testid="import-download-raw-midi-btn"
+                  >
+                    Download Raw AI MIDI
+                  </a>
+                )}
+                <button
+                  type="button"
+                  disabled={draftSong.events.length === 0}
                   onClick={handleExportMusicXml}
                   data-testid="import-export-musicxml-btn"
                 >
@@ -743,12 +866,14 @@ export function ImportStudioScreen({
             countInBeats={2}
             assessmentsById={{}}
             backingAudioBuffer={activeBackingBuffer}
+            soloSections={draftSong.soloSections}
             defaultGuideSound={true}
             defaultViewMode="both"
             volume={playbackVolume}
             a4Hz={a4Hz}
             onVolumeChange={onChangeVolume}
             onExportMusicXml={handleExportMusicXml}
+            onExportMidi={handleExportMidi}
           />
 
           <div className="ff-panel" data-testid="tab-event-editor">
