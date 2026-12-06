@@ -1,0 +1,8 @@
+FretForge setup (existing GitHub repository)
+1. Clone KennyG1990/FretForge and open its directory.
+2. Install Python 3 and GitHub CLI. Authenticate as KennyG1990.
+3. gh auth status
+   gh auth refresh -s project  (if project scope is missing)
+4. python bootstrap.py
+5. Verify project link, issue membership and privacy; see docs/PROJECT-SETUP.md.
+This version replaces the initial archive's repository-creation bootstrap because the repository and feature issues already exist. It does not change repository visibility, rewrite files, create issues, or provision paid services. Live execution is not verified.
