@@ -1,0 +1,46 @@
+:root {
+  color-scheme: dark;
+  --ff-bg: #111827;
+  --ff-panel: #1f2937;
+  --ff-tile: #263449;
+  --ff-button: #27364a;
+  --ff-border: #364459;
+  --ff-border-strong: #4a5c76;
+  --ff-ink: #f8fafc;
+  --ff-muted: #a9b7c9;
+  --ff-accent: #2dd4bf;
+  --ff-accent-ink: #062c2b;
+  --ff-amber: #fbbf24;
+  --ff-error: #f87171;
+  --ff-scale: 1;
+  --ff-radius-lg: 20px;
+  --ff-radius-md: 12px;
+}
+
+:root[data-high-contrast="true"] {
+  --ff-bg: #070b14;
+  --ff-panel: #111827;
+  --ff-tile: #1a2436;
+  --ff-border: #94a3b8;
+  --ff-border-strong: #cbd5e1;
+  --ff-ink: #ffffff;
+  --ff-muted: #e2e8f0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+:root[data-reduced-motion="true"] *,
+:root[data-reduced-motion="true"] *::before,
+:root[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
