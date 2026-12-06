@@ -1,0 +1,76 @@
+{
+  "suite": "fretforge-browser-e2e",
+  "base_url": "http://127.0.0.1:4173",
+  "audits": {
+    "live_wasm_tuner_e2": {
+      "passed": true,
+      "badge": "\u2713In Tune",
+      "cents_readout": "+0.0 cents",
+      "mic_pill": "Mic Live (WASM)"
+    },
+    "lesson_wasm_persistence_settings": {
+      "passed": true,
+      "heading_after_e2": "Play: Open A2 (2 of 2)",
+      "continue_label": "Resume Lesson \u2192",
+      "bad_schema_msg": "schemaVersion: Invalid literal value, expected \"1.0.0\"id: Requiredorder: Requiredtrack: Requiredtitle: Requiredsubtitle: Requiredobjective: RequiredestimatedMinutes: Requiredprerequisites: Requiredskills: RequireddemonstrationSummary: Requiredsteps: RequiredrightsMetadata: Required",
+      "left_handed_nut_x": 632.0
+    },
+    "negative_silence_no_credit": {
+      "passed": true,
+      "heading_after_3s": "Play: Open E2 (1 of 2)",
+      "banner": "\u2022Listening \u2014 play the highlighted target"
+    },
+    "negative_permission_denied": {
+      "passed": true,
+      "error_text": "Microphone permission was denied. You can still browse lessons, diagrams, and preview audio in non-scored mode.",
+      "mic_pill": "Preview Only (Mic Denied)",
+      "browse_still_works": true
+    },
+    "tab_lane_order_e_to_E": {
+      "passed": true,
+      "labels": [
+        "e",
+        "B",
+        "G",
+        "D",
+        "A",
+        "E"
+      ]
+    },
+    "import_audio_wav_to_tab": {
+      "passed": true,
+      "status_msg": "Transcribed full 5.7s track at ~90 BPM: 8 events (0 uncertain marked with ?).",
+      "backing_toggle_visible": true,
+      "persisted_in_songs": true
+    },
+    "import_audio_silence_negative": {
+      "passed": true,
+      "status_msg": "Analyzed 3.0s \u2014 no confident pitched guitar notes or chords detected (silence/noise rejected).",
+      "editor_visible": false
+    },
+    "import_ascii_tab_playable": {
+      "passed": true,
+      "guide_button": "\u266a Guide Sound: On"
+    },
+    "offline_zero_errors": {
+      "passed": true,
+      "external_count": 0,
+      "console_error_count": 0,
+      "page_error_count": 0
+    }
+  },
+  "screenshots": [
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\01-learn-desktop.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\02-tuner-e2-intune.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\06-settings-lefthand-largetext.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\03-lesson-chord-em.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\04-tab-highway-landscape.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\05-learn-portrait-mobile.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\07-import-audio-to-tab.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\08-import-ascii-tab-editor.png"
+  ],
+  "external_requests": [],
+  "console_errors": [],
+  "page_errors": [],
+  "all_passed": true
+}
