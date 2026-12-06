@@ -648,6 +648,81 @@ def main() -> int:
                 "ab_cleared": ab_cleared,
             }
 
+            # Audit 14 (Unit 10): M:SS timestamp segment isolation, strict one-shot play-only-segment, & persistent bookmarks
+            page_imp.click('[data-testid="nav-songs"]')
+            page_imp.wait_for_selector('[data-testid="songs-screen"]')
+            seg_song_card = page_imp.locator('article[data-testid^="song-card-"]', has_text="full_band_solo").first
+            seg_song_card.locator('button[data-testid^="song-freeplay-"]').click()
+            page_imp.wait_for_selector('[data-testid="songs-freeplay-view"]')
+            lead_btn_txt = page_imp.text_content('[data-testid="songs-track-btn-lead"]') or ""
+            lead_tot_m = re.search(r"\((\d+)\)", lead_btn_txt)
+            full_lead_cnt = int(lead_tot_m.group(1)) if lead_tot_m else 0
+
+            page_imp.fill('[data-testid="highway-seg-start"]', "0:08")
+            page_imp.fill('[data-testid="highway-seg-end"]', "0:02")
+            page_imp.click('[data-testid="highway-seg-apply-btn"]')
+            page_imp.wait_for_selector('[data-testid="highway-seg-error"]', timeout=3000)
+            neg_seg_err = page_imp.text_content('[data-testid="highway-seg-error"]') or ""
+            neg_pill_absent = page_imp.locator('[data-testid="highway-isolated-pill"]').count() == 0
+
+            page_imp.fill('[data-testid="highway-seg-start"]', "0:01")
+            page_imp.fill('[data-testid="highway-seg-end"]', "0:04")
+            page_imp.click('[data-testid="highway-seg-apply-btn"]')
+            page_imp.wait_for_selector('[data-testid="highway-isolated-pill"]', timeout=3000)
+            iso_pill = page_imp.text_content('[data-testid="highway-isolated-pill"]') or ""
+            iso_start_readout = page_imp.text_content('[data-testid="highway-time-readout"]') or ""
+            iso_cnt_m = re.search(r"\((\d+)\s+notes\)", iso_pill)
+            iso_cnt = int(iso_cnt_m.group(1)) if iso_cnt_m else 0
+
+            # Play strictly one-shot inside isolated 0:01-0:04 (Loop: Off default) -> must auto-stop at 0:04
+            page_imp.click('[data-testid="highway-play-btn"]')
+            page_imp.wait_for_timeout(3700)
+            play_btn_after = page_imp.text_content('[data-testid="highway-play-btn"]') or ""
+            end_readout = page_imp.text_content('[data-testid="highway-time-readout"]') or ""
+
+            # Save segment bookmark -> reload -> verify persistence -> screenshot -> clear to Full Song
+            page_imp.fill('[data-testid="highway-seg-name"]', "Middle Riff")
+            page_imp.click('[data-testid="highway-save-segment-btn"]')
+            page_imp.wait_for_selector('[data-testid="solo-sections-bar"]', timeout=3000)
+            page_imp.reload(wait_until="networkidle")
+            page_imp.click('[data-testid="nav-songs"]')
+            page_imp.wait_for_selector('[data-testid="songs-screen"]')
+            seg_song_card2 = page_imp.locator('article[data-testid^="song-card-"]', has_text="full_band_solo").first
+            seg_song_card2.locator('button[data-testid^="song-freeplay-"]').click()
+            page_imp.wait_for_selector('[data-testid="solo-sections-bar"]', timeout=5000)
+            saved_bar_txt = page_imp.text_content('[data-testid="solo-sections-bar"]') or ""
+            page_imp.locator('[data-testid^="solo-jump-seg-"]').first.click()
+            page_imp.wait_for_selector('[data-testid="highway-isolated-pill"]', timeout=3000)
+
+            shot14 = str(SHOTS_DIR / "14-timestamp-segment-isolation.png")
+            page_imp.screenshot(path=shot14, full_page=True)
+            report["screenshots"].append(shot14)
+
+            page_imp.click('[data-testid="highway-seg-clear-btn"]')
+            full_song_restored = page_imp.locator('[data-testid="highway-isolated-pill"]').count() == 0
+
+            report["audits"]["unit10_timestamp_segment_isolation"] = {
+                "passed": (
+                    ("after Clip Start" in neg_seg_err or "0.5s" in neg_seg_err)
+                    and neg_pill_absent
+                    and ("0:01–0:04" in iso_pill)
+                    and (iso_start_readout.startswith("0:01 /"))
+                    and (0 < iso_cnt < full_lead_cnt)
+                    and (play_btn_after.strip() == "Start")
+                    and (end_readout.startswith("0:04 /"))
+                    and ("Middle Riff" in saved_bar_txt)
+                    and full_song_restored
+                ),
+                "neg_seg_err": neg_seg_err,
+                "iso_pill": iso_pill,
+                "iso_cnt": iso_cnt,
+                "full_lead_cnt": full_lead_cnt,
+                "play_btn_after": play_btn_after,
+                "end_readout": end_readout,
+                "saved_bar_txt": saved_bar_txt,
+                "full_song_restored": full_song_restored,
+            }
+
             browser_imp.close()
 
             report["external_requests"] = external_reqs

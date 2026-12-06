@@ -75,17 +75,28 @@
       "has_chords_btn": true,
       "has_bass_btn": true,
       "chords_count": 5,
-      "lead_count": 16,
+      "lead_count": 12,
       "songs_tracks_visible": true,
       "idb_backing_visible": true
     },
     "unit9_solo_isolation_trim_ab_midi": {
       "passed": true,
       "neg_clip_err": "Clip End must be at least 0.5s after Clip Start.",
-      "trim_status": "Transcribed full 3.0s track at ~90 BPM (Offline Rust WASM (HPSS Multi-Track) \u00b7 Passes: 1 \u00b7 Coverage: 83.3%): 7 events (0 uncertain marked with ?). Tracks: Lead Guitar / Solo (7) \u00b7 Rhythm Chords (2) \u00b7 Bass Line (12).",
+      "trim_status": "Transcribed full 3.0s track at ~180 BPM (Offline Rust WASM (HPSS Multi-Track) \u00b7 Passes: 1 \u00b7 Coverage: 66.7%): 4 events (0 uncertain marked with ?). Tracks: Lead Guitar / Solo (4) \u00b7 Rhythm Chords (2) \u00b7 Bass Line (12).",
       "midi_btns_ok": true,
-      "ab_readout": "A\u2013B: Beat 0.0\u20130.9",
+      "ab_readout": "A\u2013B: Beat 0.0\u20133.8 (0:00\u20130:01)",
       "ab_cleared": true
+    },
+    "unit10_timestamp_segment_isolation": {
+      "passed": true,
+      "neg_seg_err": "Clip End must be at least 0.5s after Clip Start.",
+      "iso_pill": "Isolated: 0:01\u20130:04 (4 notes)",
+      "iso_cnt": 4,
+      "full_lead_cnt": 12,
+      "play_btn_after": "Start",
+      "end_readout": "0:04 / 0:11 \u00b7 Beat 6.0 / 15",
+      "saved_bar_txt": "SOLO JUMPS / SEGMENTS:Middle Riff (0:01\u20130:04) \u00b7 4 notes\u00d7",
+      "full_song_restored": true
     },
     "offline_zero_errors": {
       "passed": true,
@@ -107,7 +118,8 @@
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\10-notation-trainer.png",
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\11-multitrack-import-solo.png",
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\12-songs-multitrack-freeplay.png",
-    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\13-solo-isolation-ab-loop.png"
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\13-solo-isolation-ab-loop.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\14-timestamp-segment-isolation.png"
   ],
   "external_requests": [],
   "console_errors": [],

@@ -5,7 +5,7 @@ import { decodeStemBlobsToBuffers } from "../importers/audioTranscriber";
 import { downloadMidiFile, exportSongToMidiBytes } from "../importers/midiExporter";
 import { downloadTextFile, exportSongToMusicXml } from "../music/notation";
 import { loadAudioAsset } from "../storage/audioBlobStore";
-import type { Lesson, SongDefinition } from "../types/contracts";
+import type { Lesson, SoloSection, SongDefinition } from "../types/contracts";
 
 const STEM_LABELS: Record<string, string> = {
   full: "Original Full Song",
@@ -28,6 +28,7 @@ interface SongsScreenProps {
   onToggleFavorite: (songId: string) => void;
   onStartScoredSong: (lesson: Lesson) => void;
   onDeleteCustomSong: (songId: string) => void;
+  onUpdateCustomSong?: (song: SongDefinition) => void;
   onOpenImport: () => void;
 }
 
@@ -71,6 +72,7 @@ export function SongsScreen({
   onToggleFavorite,
   onStartScoredSong,
   onDeleteCustomSong,
+  onUpdateCustomSong,
   onOpenImport,
 }: SongsScreenProps) {
   const [query, setQuery] = useState("");
@@ -101,7 +103,7 @@ export function SongsScreen({
     return () => {
       cancelled = true;
     };
-  }, [freePlaySong]);
+  }, [freePlaySong?.id, freePlaySong?.audioAssetId]);
 
   const allSongs = useMemo(() => [...customSongs, ...ORIGINAL_SONGS], [customSongs]);
 
@@ -129,6 +131,34 @@ export function SongsScreen({
     const bytes = exportSongToMidiBytes({ ...song, events: eventsToExport });
     const safeName = song.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || song.id;
     downloadMidiFile(`${safeName}.mid`, bytes);
+  };
+
+  const handleSaveSegment = (seg: SoloSection) => {
+    setFreePlaySong((prev) => {
+      if (!prev) return prev;
+      const updated: SongDefinition = {
+        ...prev,
+        soloSections: [...(prev.soloSections ?? []), seg],
+      };
+      if (updated.rightsMetadata.source === "user_imported") {
+        onUpdateCustomSong?.(updated);
+      }
+      return updated;
+    });
+  };
+
+  const handleDeleteSegment = (segId: string) => {
+    setFreePlaySong((prev) => {
+      if (!prev) return prev;
+      const updated: SongDefinition = {
+        ...prev,
+        soloSections: (prev.soloSections ?? []).filter((s) => s.id !== segId),
+      };
+      if (updated.rightsMetadata.source === "user_imported") {
+        onUpdateCustomSong?.(updated);
+      }
+      return updated;
+    });
   };
 
   if (freePlaySong) {
@@ -220,6 +250,8 @@ export function SongsScreen({
           onVolumeChange={onChangeVolume}
           onExportMusicXml={() => handleExportSongXml(freePlaySong, activeEvents)}
           onExportMidi={() => handleExportSongMidi(freePlaySong, activeEvents)}
+          onSaveSegment={handleSaveSegment}
+          onDeleteSegment={handleDeleteSegment}
         />
       </section>
     );

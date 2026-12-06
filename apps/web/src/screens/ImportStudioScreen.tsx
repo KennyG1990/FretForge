@@ -25,6 +25,7 @@ import {
   STANDARD_OPEN_MIDI,
   STRING_NAMES_LOW_TO_HIGH,
   type ExpectedEvent,
+  type SoloSection,
   type SongDefinition,
 } from "../types/contracts";
 
@@ -370,6 +371,20 @@ export function ImportStudioScreen({
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to export MIDI.");
     }
+  };
+
+  const handleSaveDraftSegment = (seg: SoloSection) => {
+    setDraftSong((prev) =>
+      prev ? { ...prev, soloSections: [...(prev.soloSections ?? []), seg] } : prev
+    );
+  };
+
+  const handleDeleteDraftSegment = (segId: string) => {
+    setDraftSong((prev) =>
+      prev
+        ? { ...prev, soloSections: (prev.soloSections ?? []).filter((s) => s.id !== segId) }
+        : prev
+    );
   };
 
   const handleSaveSong = async () => {
@@ -874,6 +889,8 @@ export function ImportStudioScreen({
             onVolumeChange={onChangeVolume}
             onExportMusicXml={handleExportMusicXml}
             onExportMidi={handleExportMidi}
+            onSaveSegment={handleSaveDraftSegment}
+            onDeleteSegment={handleDeleteDraftSegment}
           />
 
           <div className="ff-panel" data-testid="tab-event-editor">

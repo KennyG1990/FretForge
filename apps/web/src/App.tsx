@@ -245,6 +245,12 @@ export function App() {
               };
             })
           }
+          onUpdateCustomSong={(song) =>
+            setProfile((prev) => ({
+              ...prev,
+              customSongs: prev.customSongs.map((s) => (s.id === song.id ? song : s)),
+            }))
+          }
           onOpenImport={() => setScreen("import")}
         />
       ) : screen === "import" ? (

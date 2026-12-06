@@ -6,7 +6,16 @@ import {
   playSynthPluck,
   setMasterVolume,
 } from "../audio/guitarSynth";
-import { computeAudioSyncedBeat, reanchorPlaybackClock, computeLoopBounds } from "../audio/playbackClock";
+import {
+  beatToSec,
+  computeAudioSyncedBeat,
+  computeLoopBounds,
+  computeSegmentBounds,
+  filterEventsToSegment,
+  reanchorPlaybackClock,
+  secToBeat,
+} from "../audio/playbackClock";
+import { formatSecToMMSS, validateClipRange } from "../importers/clipRange";
 import type { Assessment, ExpectedEvent, SoloSection } from "../types/contracts";
 import { StaffNotation } from "./StaffNotation";
 
@@ -37,6 +46,8 @@ interface TabHighwayProps {
   onVolumeChange?: (volume: number) => void;
   onExportMusicXml?: () => void;
   onExportMidi?: () => void;
+  onSaveSegment?: (segment: SoloSection) => void;
+  onDeleteSegment?: (segmentId: string) => void;
   onClockTick?: (beat: number, elapsedMs: number, isCountIn: boolean) => void;
   onFinished?: () => void;
   onResetRun?: () => void;
@@ -57,6 +68,8 @@ export function TabHighway({
   onVolumeChange,
   onExportMusicXml,
   onExportMidi,
+  onSaveSegment,
+  onDeleteSegment,
   onClockTick,
   onFinished,
   onResetRun,
@@ -68,6 +81,10 @@ export function TabHighway({
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopA, setLoopA] = useState<number | null>(null);
   const [loopB, setLoopB] = useState<number | null>(null);
+  const [segStartInput, setSegStartInput] = useState("");
+  const [segEndInput, setSegEndInput] = useState("");
+  const [segLabelInput, setSegLabelInput] = useState("");
+  const [segError, setSegError] = useState<string | null>(null);
   const [guideSound, setGuideSound] = useState(defaultGuideSound);
   const [songAudioOn, setSongAudioOn] = useState(true);
   const [metronomeOn, setMetronomeOn] = useState(() => !backingAudioBuffer);
@@ -124,6 +141,25 @@ export function TabHighway({
     return end + 1;
   }, [events]);
 
+  const totalDurationSec = useMemo(
+    () => Math.max(backingAudioBuffer?.duration ?? 0, beatToSec(maxBeat, bpm)),
+    [backingAudioBuffer, maxBeat, bpm]
+  );
+
+  const segmentBounds = useMemo(
+    () => computeSegmentBounds(loopA, loopB, maxBeat, bpm),
+    [loopA, loopB, maxBeat, bpm]
+  );
+  const segmentBoundsRef = useRef(segmentBounds);
+  segmentBoundsRef.current = segmentBounds;
+
+  const visibleEvents = useMemo(
+    () => filterEventsToSegment(events, segmentBounds),
+    [events, segmentBounds]
+  );
+  const visibleEventsRef = useRef(visibleEvents);
+  visibleEventsRef.current = visibleEvents;
+
   const effectiveBpm = (bpm * speedPercent) / 100;
 
   const stopBackingAudio = useCallback(() => {
@@ -154,8 +190,13 @@ export function TabHighway({
       if (!backingAudioBuffer || !songAudioOnRef.current || beat < 0 || speedPercentRef.current < 5) {
         return;
       }
-      const offsetSec = (beat * 60) / Math.max(25, bpm);
-      if (offsetSec >= backingAudioBuffer.duration) return;
+      const offsetSec = beatToSec(beat, bpm);
+      if (offsetSec >= backingAudioBuffer.duration - 0.02) return;
+      const seg = segmentBoundsRef.current;
+      const remainingSrcSec = seg.isolated
+        ? Math.min(backingAudioBuffer.duration - offsetSec, seg.endSec - offsetSec)
+        : undefined;
+      if (remainingSrcSec !== undefined && remainingSrcSec <= 0.02) return;
       const token = ++backingStartSeqRef.current;
       const ctx = sharedAudioEngine.getAudioContext();
       if (ctx.state === "suspended") {
@@ -178,7 +219,11 @@ export function TabHighway({
       src.connect(gain);
       gain.connect(ctx.destination);
       const startedAt = ctx.currentTime;
-      src.start(startedAt, offsetSec);
+      if (remainingSrcSec !== undefined) {
+        src.start(startedAt, offsetSec, remainingSrcSec);
+      } else {
+        src.start(startedAt, offsetSec);
+      }
       backingSourceRef.current = src;
       backingGainRef.current = gain;
       backingStartCtxTimeRef.current = startedAt;
@@ -252,6 +297,10 @@ export function TabHighway({
     finishedSentRef.current = false;
     setLoopA(null);
     setLoopB(null);
+    setSegStartInput("");
+    setSegEndInput("");
+    setSegLabelInput("");
+    setSegError(null);
     stopBackingAudio();
     setCurrentBeat(-countInBeats);
   }, [countInBeats, events, stopBackingAudio]);
@@ -310,9 +359,9 @@ export function TabHighway({
           }
         }
 
-        // Trigger audible guitar guide synthesis as events hit PLAY LINE
+        // Trigger audible guitar guide synthesis ONLY for events inside the active view/segment
         if (guideSoundRef.current && volRef.current > 0 && next >= 0) {
-          for (const ev of events) {
+          for (const ev of visibleEventsRef.current) {
             if (
               !triggeredEventsRef.current.has(ev.id) &&
               ev.startBeat <= next &&
@@ -332,6 +381,9 @@ export function TabHighway({
           }
         }
 
+        const seg = segmentBoundsRef.current;
+        const boundEnd = seg.isolated ? seg.endBeat : maxBeat;
+        const boundStart = seg.isolated ? seg.startBeat : 0;
         const loopBounds = computeLoopBounds(
           loopEnabledRef.current,
           loopARef.current,
@@ -339,18 +391,19 @@ export function TabHighway({
           maxBeat
         );
         if (loopBounds.active && next >= loopBounds.endBeat) {
-          next = loopBounds.startBeat;
-          lastClickedBeatRef.current = Math.floor(loopBounds.startBeat) - 1;
+          const wrapBeat = loopBounds.startBeat;
+          next = wrapBeat;
+          lastClickedBeatRef.current = Math.floor(wrapBeat) - 1;
           triggeredEventsRef.current = new Set(
-            events.filter((e) => e.startBeat < loopBounds.startBeat).map((e) => e.id)
+            visibleEventsRef.current.filter((e) => e.startBeat < wrapBeat).map((e) => e.id)
           );
           stopBackingAudio();
           if (backingAudioBuffer && songAudioOnRef.current && speedPercentRef.current >= 5) {
-            void startBackingAudioAtBeat(loopBounds.startBeat);
+            void startBackingAudioAtBeat(wrapBeat);
           }
           onResetRun?.();
-        } else if (!loopBounds.active && next >= maxBeat) {
-          next = maxBeat;
+        } else if (!loopBounds.active && next >= boundEnd) {
+          next = boundEnd;
           beatRef.current = next;
           setCurrentBeat(next);
           setPlaying(false);
@@ -360,6 +413,8 @@ export function TabHighway({
             onFinished?.();
           }
           return;
+        } else if (seg.isolated && next < boundStart) {
+          next = boundStart;
         }
 
         beatRef.current = next;
@@ -388,22 +443,11 @@ export function TabHighway({
     onResetRun,
   ]);
 
-  const handleReset = () => {
-    setPlaying(false);
-    stopBackingAudio();
-    beatRef.current = -countInBeats;
-    lastClickedBeatRef.current = Math.floor(-countInBeats) - 1;
-    triggeredEventsRef.current.clear();
-    finishedSentRef.current = false;
-    setCurrentBeat(-countInBeats);
-    onResetRun?.();
-  };
-
   const handleSeek = (val: number) => {
     beatRef.current = val;
     lastClickedBeatRef.current = Math.floor(val);
     triggeredEventsRef.current = new Set(
-      events.filter((e) => e.startBeat < val).map((e) => e.id)
+      visibleEventsRef.current.filter((e) => e.startBeat < val).map((e) => e.id)
     );
     finishedSentRef.current = false;
     setCurrentBeat(val);
@@ -412,31 +456,130 @@ export function TabHighway({
     }
   };
 
+  const handleTogglePlay = () => {
+    if (!playing) {
+      const seg = segmentBoundsRef.current;
+      if (
+        seg.isolated &&
+        (beatRef.current < seg.startBeat - 0.05 || beatRef.current >= seg.endBeat - 0.05)
+      ) {
+        beatRef.current = seg.startBeat;
+        lastClickedBeatRef.current = Math.floor(seg.startBeat) - 1;
+        triggeredEventsRef.current = new Set(
+          visibleEventsRef.current.filter((e) => e.startBeat < seg.startBeat).map((e) => e.id)
+        );
+        finishedSentRef.current = false;
+        setCurrentBeat(seg.startBeat);
+      }
+      setPlaying(true);
+    } else {
+      setPlaying(false);
+    }
+  };
+
+  const handleReset = () => {
+    setPlaying(false);
+    stopBackingAudio();
+    const seg = segmentBoundsRef.current;
+    const resetBeat = seg.isolated ? seg.startBeat : -countInBeats;
+    beatRef.current = resetBeat;
+    lastClickedBeatRef.current = Math.floor(resetBeat) - 1;
+    triggeredEventsRef.current.clear();
+    finishedSentRef.current = false;
+    setCurrentBeat(resetBeat);
+    onResetRun?.();
+  };
+
   const handleSetLoopA = () => {
     const nextA = Math.max(0, Number(beatRef.current.toFixed(2)));
     setLoopA(nextA);
+    setSegStartInput(formatSecToMMSS(beatToSec(nextA, bpm)));
+    setSegError(null);
     if (loopB !== null && loopB <= nextA + 0.25) {
       setLoopB(null);
+      setSegEndInput("");
     }
   };
 
   const handleSetLoopB = () => {
     const nextB = Math.max(0.5, Number(beatRef.current.toFixed(2)));
-    if (loopA === null || loopA >= nextB - 0.25) {
-      setLoopA(Math.max(0, Number((nextB - 4).toFixed(2))));
-    }
+    const nextA =
+      loopA === null || loopA >= nextB - 0.25
+        ? Math.max(0, Number((nextB - 4).toFixed(2)))
+        : loopA;
+    setLoopA(nextA);
     setLoopB(nextB);
+    setSegStartInput(formatSecToMMSS(beatToSec(nextA, bpm)));
+    setSegEndInput(formatSecToMMSS(beatToSec(nextB, bpm)));
+    setSegError(null);
     setLoopEnabled(true);
   };
 
   const handleClearAB = () => {
     setLoopA(null);
     setLoopB(null);
+    setSegStartInput("");
+    setSegEndInput("");
+    setSegError(null);
+  };
+
+  const handleApplySegment = () => {
+    if (!segStartInput.trim() && !segEndInput.trim()) {
+      setSegError("Enter Start and/or End timestamps (e.g. 2:04 – 2:22).");
+      return;
+    }
+    const check = validateClipRange(segStartInput, segEndInput, totalDurationSec);
+    if (!check.ok) {
+      setSegError(check.error ?? "Invalid segment timestamp range.");
+      return;
+    }
+    const sSec = check.startSec ?? 0;
+    const eSec = check.endSec ?? totalDurationSec;
+    const aBeat = Math.max(0, Number(secToBeat(sSec, bpm).toFixed(2)));
+    const bBeat = Math.min(
+      maxBeat,
+      Math.max(aBeat + 0.25, Number(secToBeat(eSec, bpm).toFixed(2)))
+    );
+    setSegError(null);
+    setLoopA(aBeat);
+    setLoopB(bBeat);
+    setSegStartInput(formatSecToMMSS(sSec));
+    setSegEndInput(formatSecToMMSS(eSec));
+    beatRef.current = aBeat;
+    lastClickedBeatRef.current = Math.floor(aBeat) - 1;
+    triggeredEventsRef.current = new Set(
+      events.filter((e) => e.startBeat < aBeat).map((e) => e.id)
+    );
+    finishedSentRef.current = false;
+    setCurrentBeat(aBeat);
+    if (playing) {
+      void startBackingAudioAtBeat(aBeat);
+    }
+  };
+
+  const handleSaveCurrentSegment = () => {
+    if (!segmentBounds.isolated || !onSaveSegment) return;
+    const label =
+      segLabelInput.trim() ||
+      `Segment (${formatSecToMMSS(segmentBounds.startSec)}–${formatSecToMMSS(segmentBounds.endSec)})`;
+    onSaveSegment({
+      id: `seg-${Date.now()}`,
+      label,
+      startSec: Number(segmentBounds.startSec.toFixed(2)),
+      endSec: Number(segmentBounds.endSec.toFixed(2)),
+      startBeat: segmentBounds.startBeat,
+      endBeat: segmentBounds.endBeat,
+      noteCount: visibleEvents.length,
+    });
+    setSegLabelInput("");
   };
 
   const handleJumpToSolo = (s: SoloSection) => {
     setLoopA(s.startBeat);
     setLoopB(s.endBeat);
+    setSegStartInput(formatSecToMMSS(s.startSec));
+    setSegEndInput(formatSecToMMSS(s.endSec));
+    setSegError(null);
     setLoopEnabled(true);
     handleSeek(s.startBeat);
   };
@@ -462,18 +605,18 @@ export function TabHighway({
   };
 
   const isDenseShred = useMemo(() => {
-    if (events.length < 6) return false;
+    if (visibleEvents.length < 6) return false;
     let fastCount = 0;
     let totalDeltas = 0;
-    for (let i = 1; i < events.length; i++) {
-      const dt = events[i].startBeat - events[i - 1].startBeat;
+    for (let i = 1; i < visibleEvents.length; i++) {
+      const dt = visibleEvents[i].startBeat - visibleEvents[i - 1].startBeat;
       if (dt > 0) {
         totalDeltas += 1;
         if (dt <= 0.25) fastCount += 1;
       }
     }
     return fastCount >= 4 && totalDeltas > 0 && fastCount / totalDeltas >= 0.2;
-  }, [events]);
+  }, [visibleEvents]);
 
   const playLineX = 160;
   const pxPerBeat = isDenseShred ? 132 : 96;
@@ -482,15 +625,18 @@ export function TabHighway({
   // Group chord/simultaneous labels by startBeat for caption pills
   const chordCaptions = useMemo(() => {
     const seen = new Map<number, string>();
-    for (const ev of events) {
+    for (const ev of visibleEvents) {
       if (ev.chordName && !seen.has(ev.startBeat)) {
         seen.set(ev.startBeat, ev.chordName);
       }
     }
     return Array.from(seen.entries());
-  }, [events]);
+  }, [visibleEvents]);
 
   const totalBars = Math.ceil(maxBeat);
+  const seekMin = segmentBounds.isolated ? segmentBounds.startBeat : -countInBeats;
+  const seekMax = segmentBounds.isolated ? segmentBounds.endBeat : maxBeat;
+  const clampedSeekBeat = Math.max(seekMin, Math.min(seekMax, currentBeat));
 
   return (
     <div className="ff-panel" data-testid="tab-highway">
@@ -499,11 +645,18 @@ export function TabHighway({
           <span className="ff-tag">
             TIMED HIGHWAY · {speedPercent === 0 ? "PAUSED (0 BPM)" : `${Math.round(effectiveBpm)} BPM`}
           </span>
-          <p className="ff-muted">
-            {currentBeat < 0
-              ? `Count-in: ${Math.ceil(Math.abs(currentBeat))}...`
-              : `Beat ${Math.max(0, currentBeat).toFixed(1)} / ${maxBeat.toFixed(0)}`}
-          </p>
+          <div className="ff-row" style={{ marginTop: 4 }}>
+            <p className="ff-muted" data-testid="highway-time-readout" style={{ margin: 0 }}>
+              {currentBeat < 0
+                ? `Count-in: ${Math.ceil(Math.abs(currentBeat))}...`
+                : `${formatSecToMMSS(beatToSec(Math.max(0, currentBeat), bpm))} / ${formatSecToMMSS(totalDurationSec)} · Beat ${Math.max(0, currentBeat).toFixed(1)} / ${maxBeat.toFixed(0)}`}
+            </p>
+            {segmentBounds.isolated && (
+              <span className="ff-badge ok" data-testid="highway-isolated-pill">
+                Isolated: {formatSecToMMSS(segmentBounds.startSec)}–{formatSecToMMSS(segmentBounds.endSec)} ({visibleEvents.length} notes)
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="ff-row">
@@ -540,7 +693,7 @@ export function TabHighway({
           <button
             type="button"
             className={playing ? "amber" : "primary"}
-            onClick={() => setPlaying((p) => !p)}
+            onClick={handleTogglePlay}
             data-testid="highway-play-btn"
           >
             {playing ? "Pause" : "Start"}
@@ -569,19 +722,105 @@ export function TabHighway({
         </div>
       </div>
 
-      {soloSections && soloSections.length > 0 && (
-        <div className="ff-row" data-testid="solo-sections-bar" role="group" aria-label="Detected guitar solos">
-          <span className="ff-tag">SOLO JUMPS (A–B LOOP):</span>
-          {soloSections.map((s) => (
+      <div className="ff-row" data-testid="highway-segment-bar" role="group" aria-label="Isolate song segment by timestamp">
+        <span className="ff-tag">SEGMENT ISOLATION (M:SS):</span>
+        <input
+          type="text"
+          aria-label="Segment start timestamp"
+          placeholder="0:00"
+          value={segStartInput}
+          onChange={(e) => setSegStartInput(e.target.value)}
+          data-testid="highway-seg-start"
+          style={{ width: 74 }}
+        />
+        <span>–</span>
+        <input
+          type="text"
+          aria-label="Segment end timestamp"
+          placeholder={formatSecToMMSS(totalDurationSec)}
+          value={segEndInput}
+          onChange={(e) => setSegEndInput(e.target.value)}
+          data-testid="highway-seg-end"
+          style={{ width: 74 }}
+        />
+        <button
+          type="button"
+          className={segmentBounds.isolated ? "active" : ""}
+          onClick={handleApplySegment}
+          data-testid="highway-seg-apply-btn"
+        >
+          Isolate Segment
+        </button>
+        {segmentBounds.isolated && (
+          <>
+            {onSaveSegment && (
+              <>
+                <input
+                  type="text"
+                  aria-label="Bookmark segment name"
+                  placeholder="Segment name"
+                  value={segLabelInput}
+                  onChange={(e) => setSegLabelInput(e.target.value)}
+                  data-testid="highway-seg-name"
+                  style={{ width: 124 }}
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveCurrentSegment}
+                  data-testid="highway-save-segment-btn"
+                >
+                  + Save Segment
+                </button>
+              </>
+            )}
             <button
-              key={s.id}
               type="button"
-              className={loopEnabled && loopA === s.startBeat && loopB === s.endBeat ? "active" : ""}
-              onClick={() => handleJumpToSolo(s)}
-              data-testid={`solo-jump-${s.id}`}
+              onClick={handleClearAB}
+              data-testid="highway-seg-clear-btn"
             >
-              {s.label} · {s.noteCount} notes
+              Full Song
             </button>
+          </>
+        )}
+      </div>
+
+      {segError && (
+        <small className="ff-notice err" role="alert" data-testid="highway-seg-error">
+          {segError}
+        </small>
+      )}
+
+      {soloSections && soloSections.length > 0 && (
+        <div className="ff-row" data-testid="solo-sections-bar" role="group" aria-label="Detected guitar solos and saved segments">
+          <span className="ff-tag">SOLO JUMPS / SEGMENTS:</span>
+          {soloSections.map((s) => (
+            <span key={s.id} className="ff-row" style={{ gap: 2 }}>
+              <button
+                type="button"
+                className={
+                  segmentBounds.isolated &&
+                  Math.abs(segmentBounds.startBeat - s.startBeat) < 0.05 &&
+                  Math.abs(segmentBounds.endBeat - s.endBeat) < 0.05
+                    ? "active"
+                    : ""
+                }
+                onClick={() => handleJumpToSolo(s)}
+                data-testid={`solo-jump-${s.id}`}
+              >
+                {s.label} ({formatSecToMMSS(s.startSec)}–{formatSecToMMSS(s.endSec)}) · {s.noteCount} notes
+              </button>
+              {onDeleteSegment && s.id.startsWith("seg-") && (
+                <button
+                  type="button"
+                  aria-label={`Remove saved segment ${s.label}`}
+                  onClick={() => onDeleteSegment(s.id)}
+                  data-testid={`solo-delete-${s.id}`}
+                  style={{ padding: "6px 8px" }}
+                >
+                  ×
+                </button>
+              )}
+            </span>
           ))}
         </div>
       )}
@@ -595,7 +834,7 @@ export function TabHighway({
       {(viewMode === "notation" || viewMode === "both") && (
         <StaffNotation
           mode="highway"
-          events={events}
+          events={visibleEvents}
           currentBeat={currentBeat}
           maxBeat={maxBeat}
           assessmentsById={assessmentsById}
@@ -711,7 +950,7 @@ export function TabHighway({
             })}
 
             {/* Events (click any event to hear it!) */}
-            {events.map((ev) => {
+            {visibleEvents.map((ev) => {
               const x = playLineX + (ev.startBeat - currentBeat) * pxPerBeat;
               const xEnd = playLineX + (ev.startBeat + ev.durationBeats - currentBeat) * pxPerBeat;
               if (xEnd < 64 || x > 756) return null;
@@ -863,10 +1102,10 @@ export function TabHighway({
           <input
             type="range"
             aria-label="Seek timeline"
-            min={-countInBeats}
-            max={maxBeat}
+            min={seekMin}
+            max={seekMax}
             step={0.25}
-            value={currentBeat}
+            value={clampedSeekBeat}
             onChange={(e) => handleSeek(Number(e.target.value))}
             style={{ flex: "1 1 100px" }}
           />
@@ -899,6 +1138,9 @@ export function TabHighway({
             <>
               <span className="ff-badge" data-testid="highway-ab-readout">
                 A–B: Beat {loopA !== null ? loopA.toFixed(1) : "?"}–{loopB !== null ? loopB.toFixed(1) : "?"}
+                {loopA !== null && loopB !== null
+                  ? ` (${formatSecToMMSS(beatToSec(loopA, bpm))}–${formatSecToMMSS(beatToSec(loopB, bpm))})`
+                  : ""}
               </span>
               <button
                 type="button"
