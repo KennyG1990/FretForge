@@ -490,11 +490,11 @@ export async function transcribeAudioFileWithAiStudio(
     song: {
       id: `imported-ai-${Date.now()}`,
       title: data.title || file.name.replace(/\.[^.]+$/, ""),
-      artist: "Local AI 6-Stem Studio (Demucs + Basic Pitch)",
+      artist: `Local AI 6-Stem Studio (${data.engine})`,
       difficulty: 2,
       bpm: data.bpm || 90,
       styleTag: `AI 6-Stem · ${tracks.length} track(s)`,
-      description: `Separated locally with htdemucs_6s + Basic Pitch (${tracks.map((t) => t.name).join(" · ")}).`,
+      description: `Separated locally with ${data.engine} (${tracks.map((t) => t.name).join(" · ")}).`,
       chordNames,
       events: active?.events ?? [],
       tracks,

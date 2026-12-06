@@ -6,6 +6,7 @@ import {
   playSynthPluck,
   setMasterVolume,
 } from "../audio/guitarSynth";
+import { computeAudioSyncedBeat, reanchorPlaybackClock } from "../audio/playbackClock";
 import type { Assessment, ExpectedEvent } from "../types/contracts";
 import { StaffNotation } from "./StaffNotation";
 
@@ -63,6 +64,7 @@ export function TabHighway({
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [guideSound, setGuideSound] = useState(defaultGuideSound);
   const [songAudioOn, setSongAudioOn] = useState(true);
+  const [metronomeOn, setMetronomeOn] = useState(() => !backingAudioBuffer);
   const [currentBeat, setCurrentBeat] = useState(-countInBeats);
 
   const rafRef = useRef<number | null>(null);
@@ -72,8 +74,35 @@ export function TabHighway({
   const triggeredEventsRef = useRef<Set<string>>(new Set());
   const backingSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const backingGainRef = useRef<GainNode | null>(null);
+  const backingStartCtxTimeRef = useRef<number | null>(null);
+  const backingStartBeatRef = useRef<number>(0);
+  const backingRateRef = useRef<number>(1);
+  const backingStartSeqRef = useRef<number>(0);
   const finishedSentRef = useRef(false);
   const wasSlowFrozenRef = useRef(false);
+
+  const playingRef = useRef(playing);
+  const speedPercentRef = useRef(speedPercent);
+  const volRef = useRef(vol);
+  const guideSoundRef = useRef(guideSound);
+  const songAudioOnRef = useRef(songAudioOn);
+  const loopEnabledRef = useRef(loopEnabled);
+  const metronomeOnRef = useRef(metronomeOn);
+  const a4HzRef = useRef(a4Hz);
+
+  playingRef.current = playing;
+  speedPercentRef.current = speedPercent;
+  volRef.current = vol;
+  guideSoundRef.current = guideSound;
+  songAudioOnRef.current = songAudioOn;
+  loopEnabledRef.current = loopEnabled;
+  metronomeOnRef.current = metronomeOn;
+  a4HzRef.current = a4Hz;
+
+  const hasBacking = Boolean(backingAudioBuffer);
+  useEffect(() => {
+    setMetronomeOn(!hasBacking);
+  }, [hasBacking]);
 
   useEffect(() => {
     const next = Math.round(Math.max(0, Math.min(1, volume)) * 100);
@@ -86,9 +115,10 @@ export function TabHighway({
   }, [events]);
 
   const effectiveBpm = (bpm * speedPercent) / 100;
-  const beatDurMs = effectiveBpm > 0 ? 60000 / effectiveBpm : 0;
 
   const stopBackingAudio = useCallback(() => {
+    backingStartSeqRef.current += 1;
+    backingStartCtxTimeRef.current = null;
     if (backingSourceRef.current) {
       try {
         backingSourceRef.current.stop();
@@ -111,28 +141,44 @@ export function TabHighway({
   const startBackingAudioAtBeat = useCallback(
     async (beat: number) => {
       stopBackingAudio();
-      if (!backingAudioBuffer || !songAudioOn || beat < 0 || speedPercent < 5) return;
+      if (!backingAudioBuffer || !songAudioOnRef.current || beat < 0 || speedPercentRef.current < 5) {
+        return;
+      }
       const offsetSec = (beat * 60) / Math.max(25, bpm);
       if (offsetSec >= backingAudioBuffer.duration) return;
+      const token = ++backingStartSeqRef.current;
       const ctx = sharedAudioEngine.getAudioContext();
       if (ctx.state === "suspended") {
         await ctx.resume();
       }
+      if (
+        token !== backingStartSeqRef.current ||
+        !playingRef.current ||
+        !songAudioOnRef.current ||
+        speedPercentRef.current < 5
+      ) {
+        return;
+      }
+      const rate = speedPercentRef.current / 100;
       const src = ctx.createBufferSource();
       src.buffer = backingAudioBuffer;
-      src.playbackRate.value = speedPercent / 100;
+      src.playbackRate.value = rate;
       const gain = ctx.createGain();
-      gain.gain.value = (vol / 100) * 0.75;
+      gain.gain.value = (volRef.current / 100) * 0.75;
       src.connect(gain);
       gain.connect(ctx.destination);
-      src.start(ctx.currentTime, offsetSec);
+      const startedAt = ctx.currentTime;
+      src.start(startedAt, offsetSec);
       backingSourceRef.current = src;
       backingGainRef.current = gain;
+      backingStartCtxTimeRef.current = startedAt;
+      backingStartBeatRef.current = beat;
+      backingRateRef.current = rate;
     },
-    [backingAudioBuffer, songAudioOn, bpm, speedPercent, vol, stopBackingAudio]
+    [backingAudioBuffer, bpm, stopBackingAudio]
   );
 
-  // Smooth live updates to volume & playback speed on active AudioBufferSourceNode
+  // Smooth live updates to volume & playback speed on active AudioBufferSourceNode without restarting audio
   useEffect(() => {
     setMasterVolume(vol / 100);
     if (backingGainRef.current) {
@@ -141,19 +187,53 @@ export function TabHighway({
   }, [vol, songAudioOn]);
 
   useEffect(() => {
+    if (!playingRef.current) return;
+    if (songAudioOn && beatRef.current >= 0 && speedPercentRef.current >= 5) {
+      if (!backingSourceRef.current) {
+        void startBackingAudioAtBeat(beatRef.current);
+      }
+    } else if (!songAudioOn) {
+      stopBackingAudio();
+    }
+  }, [songAudioOn, startBackingAudioAtBeat, stopBackingAudio]);
+
+  useEffect(() => {
     if (speedPercent < 5) {
+      if (backingSourceRef.current && backingStartCtxTimeRef.current !== null) {
+        const ctx = sharedAudioEngine.getAudioContext();
+        beatRef.current = computeAudioSyncedBeat(
+          backingStartBeatRef.current,
+          backingStartCtxTimeRef.current,
+          ctx.currentTime,
+          backingRateRef.current,
+          bpm
+        );
+      }
       wasSlowFrozenRef.current = true;
       stopBackingAudio();
       return;
     }
-    if (backingSourceRef.current) {
-      backingSourceRef.current.playbackRate.value = speedPercent / 100;
+    const newRate = speedPercent / 100;
+    if (backingSourceRef.current && backingStartCtxTimeRef.current !== null) {
+      const ctx = sharedAudioEngine.getAudioContext();
+      const anchored = reanchorPlaybackClock(
+        backingStartBeatRef.current,
+        backingStartCtxTimeRef.current,
+        ctx.currentTime,
+        backingRateRef.current,
+        newRate,
+        bpm
+      );
+      backingStartBeatRef.current = anchored.startBeat;
+      backingStartCtxTimeRef.current = anchored.startCtxTime;
+      backingRateRef.current = anchored.playbackRate;
+      backingSourceRef.current.playbackRate.value = newRate;
       wasSlowFrozenRef.current = false;
-    } else if (wasSlowFrozenRef.current && playing && beatRef.current >= 0) {
+    } else if (wasSlowFrozenRef.current && playingRef.current && beatRef.current >= 0) {
       wasSlowFrozenRef.current = false;
       void startBackingAudioAtBeat(beatRef.current);
     }
-  }, [speedPercent, playing, startBackingAudioAtBeat, stopBackingAudio]);
+  }, [speedPercent, bpm, startBackingAudioAtBeat, stopBackingAudio]);
 
   useEffect(() => {
     beatRef.current = -countInBeats;
@@ -172,82 +252,101 @@ export function TabHighway({
       return;
     }
 
-    if (beatRef.current >= 0 && speedPercent >= 5) {
+    if (beatRef.current >= 0 && speedPercentRef.current >= 5 && songAudioOnRef.current) {
       void startBackingAudioAtBeat(beatRef.current);
     }
 
     const tick = (now: number) => {
-      if (lastFrameMsRef.current !== null) {
-        const prev = beatRef.current;
-        const dtMs = Math.min(100, now - lastFrameMsRef.current);
+      const prev = beatRef.current;
+      const curSpeed = speedPercentRef.current;
+      const effBpm = (bpm * curSpeed) / 100;
+      const curBeatDurMs = effBpm > 0 ? 60000 / effBpm : 0;
 
-        // At 0% speed, freeze timeline cleanly without NaN/Infinity
-        if (speedPercent > 0 && beatDurMs > 0) {
-          const dtBeats = dtMs / beatDurMs;
-          let next = prev + dtBeats;
-
-          // Start backing song audio as count-in crosses beat 0
-          if (prev < 0 && next >= 0 && backingAudioBuffer && songAudioOn && speedPercent >= 5) {
-            void startBackingAudioAtBeat(next);
-          }
-
-          const wholeBeat = Math.floor(next);
-          if (wholeBeat > lastClickedBeatRef.current && next < maxBeat) {
-            lastClickedBeatRef.current = wholeBeat;
-            const isAccent = ((wholeBeat % 4) + 4) % 4 === 0;
-            void playMetronomeClick(isAccent, vol / 100);
-          }
-
-          // Trigger audible guitar guide synthesis as events hit PLAY LINE
-          if (guideSound && vol > 0 && next >= 0) {
-            for (const ev of events) {
-              if (
-                !triggeredEventsRef.current.has(ev.id) &&
-                ev.startBeat <= next &&
-                ev.startBeat >= next - 0.6
-              ) {
-                triggeredEventsRef.current.add(ev.id);
-                const durSec = Math.min(
-                  1.8,
-                  Math.max(0.28, (ev.durationBeats * beatDurMs) / 1000)
-                );
-                if (ev.kind === "chord" && ev.midiPitches.length > 1) {
-                  void playSynthChord(ev.midiPitches, a4Hz, vol / 100);
-                } else if (ev.midiPitches.length > 0) {
-                  void playSynthPluck(ev.midiPitches[0], durSec, a4Hz, 0, vol / 100);
-                }
-              }
-            }
-          }
-
-          if (next >= maxBeat) {
-            if (loopEnabled) {
-              next = 0;
-              lastClickedBeatRef.current = -1;
-              triggeredEventsRef.current.clear();
-              stopBackingAudio();
-              if (backingAudioBuffer && songAudioOn && speedPercent >= 5) {
-                void startBackingAudioAtBeat(0);
-              }
-              onResetRun?.();
-            } else {
-              next = maxBeat;
-              beatRef.current = next;
-              setCurrentBeat(next);
-              setPlaying(false);
-              stopBackingAudio();
-              if (!finishedSentRef.current) {
-                finishedSentRef.current = true;
-                onFinished?.();
-              }
-              return;
-            }
-          }
-
-          beatRef.current = next;
-          setCurrentBeat(next);
-          onClockTick?.(next, next * beatDurMs, next < 0);
+      // At 0% speed, freeze timeline cleanly without NaN/Infinity
+      if (curSpeed > 0 && curBeatDurMs > 0) {
+        let next: number;
+        if (
+          backingSourceRef.current !== null &&
+          backingStartCtxTimeRef.current !== null &&
+          curSpeed >= 5
+        ) {
+          next = computeAudioSyncedBeat(
+            backingStartBeatRef.current,
+            backingStartCtxTimeRef.current,
+            sharedAudioEngine.getAudioContext().currentTime,
+            backingRateRef.current,
+            bpm
+          );
+        } else if (lastFrameMsRef.current !== null) {
+          const dtMs = Math.min(100, now - lastFrameMsRef.current);
+          next = prev + dtMs / curBeatDurMs;
+        } else {
+          next = prev;
         }
+
+        // Start backing song audio as count-in crosses beat 0
+        if (prev < 0 && next >= 0 && backingAudioBuffer && songAudioOnRef.current && curSpeed >= 5) {
+          void startBackingAudioAtBeat(next);
+        }
+
+        const wholeBeat = Math.floor(next);
+        if (wholeBeat > lastClickedBeatRef.current && next < maxBeat) {
+          lastClickedBeatRef.current = wholeBeat;
+          if (wholeBeat < 0 || metronomeOnRef.current) {
+            const isAccent = ((wholeBeat % 4) + 4) % 4 === 0;
+            void playMetronomeClick(isAccent, volRef.current / 100);
+          }
+        }
+
+        // Trigger audible guitar guide synthesis as events hit PLAY LINE
+        if (guideSoundRef.current && volRef.current > 0 && next >= 0) {
+          for (const ev of events) {
+            if (
+              !triggeredEventsRef.current.has(ev.id) &&
+              ev.startBeat <= next &&
+              ev.startBeat >= next - 0.6
+            ) {
+              triggeredEventsRef.current.add(ev.id);
+              const durSec = Math.min(
+                1.8,
+                Math.max(0.28, (ev.durationBeats * curBeatDurMs) / 1000)
+              );
+              if (ev.kind === "chord" && ev.midiPitches.length > 1) {
+                void playSynthChord(ev.midiPitches, a4HzRef.current, volRef.current / 100);
+              } else if (ev.midiPitches.length > 0) {
+                void playSynthPluck(ev.midiPitches[0], durSec, a4HzRef.current, 0, volRef.current / 100);
+              }
+            }
+          }
+        }
+
+        if (next >= maxBeat) {
+          if (loopEnabledRef.current) {
+            next = 0;
+            lastClickedBeatRef.current = -1;
+            triggeredEventsRef.current.clear();
+            stopBackingAudio();
+            if (backingAudioBuffer && songAudioOnRef.current && speedPercentRef.current >= 5) {
+              void startBackingAudioAtBeat(0);
+            }
+            onResetRun?.();
+          } else {
+            next = maxBeat;
+            beatRef.current = next;
+            setCurrentBeat(next);
+            setPlaying(false);
+            stopBackingAudio();
+            if (!finishedSentRef.current) {
+              finishedSentRef.current = true;
+              onFinished?.();
+            }
+            return;
+          }
+        }
+
+        beatRef.current = next;
+        setCurrentBeat(next);
+        onClockTick?.(next, next * curBeatDurMs, next < 0);
       }
       lastFrameMsRef.current = now;
       rafRef.current = requestAnimationFrame(tick);
@@ -260,16 +359,10 @@ export function TabHighway({
     };
   }, [
     playing,
-    speedPercent,
-    beatDurMs,
+    bpm,
     maxBeat,
-    loopEnabled,
-    guideSound,
-    songAudioOn,
     backingAudioBuffer,
     events,
-    vol,
-    a4Hz,
     startBackingAudioAtBeat,
     stopBackingAudio,
     onClockTick,
@@ -695,6 +788,15 @@ export function TabHighway({
             data-testid="highway-guide-toggle"
           >
             {guideSound ? "♪ Guide Sound: On" : "♪ Guide Sound: Off"}
+          </button>
+          <button
+            type="button"
+            className={metronomeOn ? "active" : ""}
+            aria-pressed={metronomeOn}
+            onClick={() => setMetronomeOn((v) => !v)}
+            data-testid="highway-metronome-toggle"
+          >
+            {metronomeOn ? "Click: On" : "Click: Off"}
           </button>
           {backingAudioBuffer && (
             <button

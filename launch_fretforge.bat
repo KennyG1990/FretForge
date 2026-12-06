@@ -1,11 +1,13 @@
 @echo off
 setlocal
 set "FF_ROOT=%~dp0"
-if exist "%FF_ROOT%.venv\Scripts\python.exe" (
+set "FF_PY=%FF_ROOT%.venv_gpu\Scripts\python.exe"
+if not exist "%FF_PY%" set "FF_PY=%FF_ROOT%.venv\Scripts\python.exe"
+if exist "%FF_PY%" (
   netstat -ano | findstr ":4174 " >nul
   if errorlevel 1 (
-    echo Starting FretForge Local AI 6-Stem Studio ^(htdemucs_6s + Basic Pitch^) on http://127.0.0.1:4174 ...
-    start "" /b "%FF_ROOT%.venv\Scripts\python.exe" "%FF_ROOT%scripts\ai_studio_server.py" --port 4174
+    echo Starting FretForge Local AI 6-Stem Studio ^(htdemucs_6s + YourMT3+ GPU^) on http://127.0.0.1:4174 ...
+    start "" /b "%FF_PY%" "%FF_ROOT%scripts\ai_studio_server.py" --port 4174
   )
 )
 cd /d "%FF_ROOT%apps\web"
