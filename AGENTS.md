@@ -1,0 +1,7 @@
+# Agent instructions
+
+GitHub-first, effective 2026-12-05. Read README, requirements, architecture, roadmap, validation, and existing issues/PRs before work. Do not treat external notes as authoritative. Preserve requirement IDs and link each change to its issue.
+
+Loop: 1. Reconcile current records and repository. 2. Research alternatives and provenance. 3. Identify gaps and constraints. 4. Define bounded issue, dependencies and acceptance criteria. 5. Plan design and tests. 6. Implement on a scoped branch. 7. Run independent acceptance tests and record results. 8. Review changes and update requirements/decisions. 9. Reconcile remaining gaps and choose next eligible issue. This is a proposed project-specific loop, not a verbatim copy of any external workflow.
+
+Never report completion without evidence; distinguish simulated audio tests from physical-device tests. Do not modify held-out acceptance fixtures to make a failure pass. Do not introduce paid CI, external APIs, telemetry or licensed content without owner approval. No credentials in repo. Use local runs first; document commands and results. Keep core lesson and scoring functions offline. Use original or explicitly licensed audio and record attribution. No imitation of proprietary UI/assets. Major platform, licensing and monetization decisions remain open. All planned targets are provisional until baseline measurements.
