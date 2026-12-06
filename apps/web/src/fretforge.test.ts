@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, beforeEach } from "vitest";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-import { computeAudioSyncedBeat, reanchorPlaybackClock } from "./audio/playbackClock";
+import { computeAudioSyncedBeat, reanchorPlaybackClock, computeLoopBounds } from "./audio/playbackClock";
 import { FretboardDiagram } from "./components/FretboardDiagram";
 import { TabHighway } from "./components/TabHighway";
 import { CHORD_LIBRARY, COURSE_1_LESSONS } from "./content/curriculum";
@@ -288,5 +288,28 @@ describe("Audio-synced TabHighway clock math (Unit 8)", () => {
     const beat = computeAudioSyncedBeat(42.5, 5, 125, 0, 110);
     expect(Number.isFinite(beat)).toBe(true);
     expect(beat).toBeCloseTo(42.5, 6);
+  });
+
+  it("computes A-B section loop bounds and falls back cleanly on unset/invalid markers (Unit 9)", () => {
+    expect(computeLoopBounds(false, 8, 24, 64)).toEqual({
+      active: false,
+      startBeat: 0,
+      endBeat: 64,
+    });
+    expect(computeLoopBounds(true, 8, 24, 64)).toEqual({
+      active: true,
+      startBeat: 8,
+      endBeat: 24,
+    });
+    expect(computeLoopBounds(true, null, null, 64)).toEqual({
+      active: true,
+      startBeat: 0,
+      endBeat: 64,
+    });
+    expect(computeLoopBounds(true, 20, 16, 64)).toEqual({
+      active: true,
+      startBeat: 0,
+      endBeat: 64,
+    });
   });
 });

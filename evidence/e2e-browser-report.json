@@ -75,9 +75,17 @@
       "has_chords_btn": true,
       "has_bass_btn": true,
       "chords_count": 5,
-      "lead_count": 12,
+      "lead_count": 16,
       "songs_tracks_visible": true,
       "idb_backing_visible": true
+    },
+    "unit9_solo_isolation_trim_ab_midi": {
+      "passed": true,
+      "neg_clip_err": "Clip End must be at least 0.5s after Clip Start.",
+      "trim_status": "Transcribed full 3.0s track at ~90 BPM (Offline Rust WASM (HPSS Multi-Track) \u00b7 Passes: 1 \u00b7 Coverage: 83.3%): 7 events (0 uncertain marked with ?). Tracks: Lead Guitar / Solo (7) \u00b7 Rhythm Chords (2) \u00b7 Bass Line (12).",
+      "midi_btns_ok": true,
+      "ab_readout": "A\u2013B: Beat 0.0\u20130.9",
+      "ab_cleared": true
     },
     "offline_zero_errors": {
       "passed": true,
@@ -98,7 +106,8 @@
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\09-songs-notation-controls.png",
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\10-notation-trainer.png",
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\11-multitrack-import-solo.png",
-    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\12-songs-multitrack-freeplay.png"
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\12-songs-multitrack-freeplay.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\13-solo-isolation-ab-loop.png"
   ],
   "external_requests": [],
   "console_errors": [],

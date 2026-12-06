@@ -40,3 +40,38 @@ export function reanchorPlaybackClock(
     playbackRate: Math.max(0, Number.isFinite(newRate) ? newRate : 0),
   };
 }
+
+export interface LoopBounds {
+  active: boolean;
+  startBeat: number;
+  endBeat: number;
+}
+
+/**
+ * Computes active A-B section loop boundaries when Loop is enabled and valid A < B markers exist,
+ * otherwise falling back cleanly to the full [0, maxBeat] timeline.
+ */
+export function computeLoopBounds(
+  loopEnabled: boolean,
+  loopA: number | null,
+  loopB: number | null,
+  maxBeat: number
+): LoopBounds {
+  if (!loopEnabled) {
+    return { active: false, startBeat: 0, endBeat: maxBeat };
+  }
+  if (
+    loopA !== null &&
+    loopB !== null &&
+    Number.isFinite(loopA) &&
+    Number.isFinite(loopB) &&
+    loopB > loopA + 0.25
+  ) {
+    return {
+      active: true,
+      startBeat: Math.max(0, loopA),
+      endBeat: Math.min(maxBeat, loopB),
+    };
+  }
+  return { active: true, startBeat: 0, endBeat: maxBeat };
+}

@@ -40,6 +40,9 @@ YOURMT3_CKPT = (
     / "checkpoints"
     / "model.ckpt"
 )
+ROFORMER_DIR = MODELS_DIR / "bs_roformer_sw"
+ROFORMER_CKPT = ROFORMER_DIR / "BS-Rofo-SW-Fixed.ckpt"
+ROFORMER_CFG = ROFORMER_DIR / "BS-Rofo-SW-Fixed.yaml"
 STEMS_ROOT = ROOT / ".tmp_stems"
 
 os.environ.setdefault("TORCH_HOME", str(TORCH_HOME_DIR))
@@ -138,6 +141,9 @@ class AiEngineHolder:
         self.device = probe_torch_device()
         self.gpu_name: str | None = torch.cuda.get_device_name(0) if self.device == "cuda" else None
         self.demucs_model: Any = None
+        self.roformer_model: Any = None
+        self.roformer_cfg: dict[str, Any] | None = None
+        self.roformer_failed: bool = False
         self.bp_sess: ort.InferenceSession | None = None
         self.ymt3_model: Any = None
         self.ymt3_failed: bool = False
@@ -146,10 +152,27 @@ class AiEngineHolder:
     def has_yourmt3(self) -> bool:
         return self.ymt3_model is not None or (YOURMT3_CKPT.exists() and not self.ymt3_failed)
 
-    def engine_label(self) -> str:
+    def has_roformer(self) -> bool:
+        return (
+            self.device == "cuda"
+            and (self.roformer_model is not None or (ROFORMER_CKPT.exists() and ROFORMER_CFG.exists() and not self.roformer_failed))
+        )
+
+    def splitter_label(self, splitter: str = "auto") -> str:
+        req = (splitter or "auto").strip().lower()
+        if req == "demucs":
+            return "htdemucs_6s"
+        if req == "roformer" and self.has_roformer():
+            return "BS-RoFormer-SW"
+        if req == "auto" and self.has_roformer():
+            return "BS-RoFormer-SW"
+        return "htdemucs_6s"
+
+    def engine_label(self, splitter: str = "auto") -> str:
+        sep = self.splitter_label(splitter)
         if self.has_yourmt3():
-            return f"htdemucs_6s + YourMT3+ MoE ({self.device})"
-        return f"htdemucs_6s + basic-pitch-onnx ({self.device})"
+            return f"{sep} + YourMT3+ MoE ({self.device})"
+        return f"{sep} + basic-pitch-onnx ({self.device})"
 
     def ensure_demucs(self) -> Any:
         with self.lock:
@@ -159,6 +182,43 @@ class AiEngineHolder:
                 model.eval()
                 self.demucs_model = model
             return self.demucs_model
+
+    def ensure_roformer(self) -> tuple[Any, dict[str, Any]] | None:
+        with self.lock:
+            if self.roformer_model is not None and self.roformer_cfg is not None:
+                return self.roformer_model, self.roformer_cfg
+            if self.roformer_failed or self.device != "cuda" or not ROFORMER_CKPT.exists() or not ROFORMER_CFG.exists():
+                return None
+            try:
+                import yaml  # noqa: WPS433
+
+                scripts_dir = str(pathlib.Path(__file__).resolve().parent)
+                if scripts_dir not in sys.path:
+                    sys.path.insert(0, scripts_dir)
+                from bs_roformer_model import BSRoformer  # noqa: WPS433
+
+                with open(ROFORMER_CFG, "r", encoding="utf-8") as f:
+                    cfg = yaml.load(f, Loader=yaml.FullLoader)
+                model = BSRoformer(**cfg["model"])
+                ckpt = torch.load(str(ROFORMER_CKPT), map_location="cpu", weights_only=False)
+                sd = ckpt.get("state_dict", ckpt.get("state", ckpt)) if isinstance(ckpt, dict) else ckpt
+                if isinstance(sd, dict) and any(k.startswith("module.") for k in sd.keys()):
+                    sd = {k.replace("module.", "", 1): v for k, v in sd.items()}
+                model.load_state_dict(sd, strict=True)
+                model = model.to(self.device).eval()
+                self.roformer_model = model
+                self.roformer_cfg = cfg
+            except Exception as err:
+                print(
+                    f"[warn] BS-RoFormer-SW failed to load, falling back to htdemucs_6s: {err}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self.roformer_failed = True
+                self.roformer_model = None
+                self.roformer_cfg = None
+                return None
+            return self.roformer_model, self.roformer_cfg
 
     def ensure_basic_pitch(self) -> ort.InferenceSession:
         with self.lock:
@@ -246,6 +306,8 @@ class AiEngineHolder:
 
     def ensure_loaded(self) -> tuple[Any, Any | None, ort.InferenceSession | None]:
         demucs_m = self.ensure_demucs()
+        if self.has_roformer():
+            _ = self.ensure_roformer()
         ymt3_m = self.ensure_yourmt3()
         bp_m = self.ensure_basic_pitch() if BP_ONNX_PATH.exists() else None
         return demucs_m, ymt3_m, bp_m
@@ -587,7 +649,7 @@ def build_viterbi_lead_events(
         sc = float(cand["confidence"]) + float(cand.get("prio_bonus", 0.0))
         if scale_pcs and (m % 12) in scale_pcs:
             sc += 0.14
-        if not prune_overtones and slot_len > 1 and m == slot_max_midi and m <= 82:
+        if not prune_overtones and slot_len > 1 and m == slot_max_midi and m <= 82 and (not scale_pcs or (m % 12) in scale_pcs):
             sc += 0.10
         if 60 <= m <= 79:
             sc += 0.14
@@ -1359,13 +1421,296 @@ def recover_gap_notes(
     return recovered, coverage_pct
 
 
-def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) -> dict[str, Any]:
+def format_mmss(sec: float) -> str:
+    s = max(0, int(round(sec)))
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def extract_center_solo_stem(
+    guitar_st: np.ndarray,
+    other_st: np.ndarray,
+    sr: int,
+    beta: float = 1.05,
+    hpf_hz: float = 210.0,
+    other_weight: float = 0.0,
+) -> np.ndarray:
+    """
+    Suppresses hard-panned stereo rhythm chords (Side) via a Wiener Mid/Side mask and high-passes
+    below 210 Hz to isolate center-panned lead guitar solo audio cleanly.
+    """
+    combo = guitar_st + (other_weight * other_st if other_weight > 0.0 else 0.0)
+    if combo.shape[1] < 2048:
+        return combo.astype(np.float32, copy=False)
+    L, R = combo[0], combo[1]
+    M = 0.5 * (L + R)
+    S = 0.5 * (L - R)
+    nperseg = 2048
+    noverlap = 1536
+    _, _, ZM = signal.stft(M, fs=sr, nperseg=nperseg, noverlap=noverlap, window="hann")
+    _, _, ZS = signal.stft(S, fs=sr, nperseg=nperseg, noverlap=noverlap, window="hann")
+    magM = np.abs(ZM)
+    magS = np.abs(ZS)
+    mask = np.clip((magM**2 - (beta * magS)**2) / (magM**2 + 1e-9), 0.12, 1.0)
+    _, center = signal.istft(ZM * mask, fs=sr, nperseg=nperseg, noverlap=noverlap, window="hann")
+    if len(center) < len(M):
+        center = np.pad(center, (0, len(M) - len(center)))
+    else:
+        center = center[: len(M)]
+    if hpf_hz > 0.0 and len(center) > 64:
+        sos = signal.butter(4, hpf_hz, btype="highpass", fs=sr, output="sos")
+        center = signal.sosfiltfilt(sos, center)
+    rms = float(np.sqrt(np.mean(center * center)))
+    if rms >= 0.006:
+        pk = max(1e-6, float(np.max(np.abs(center))))
+        gain = min(2.5, 0.88 / pk)
+        center = center * gain
+    c32 = center.astype(np.float32, copy=False)
+    return np.stack([c32, c32], axis=0)
+
+
+def detect_solo_sections(
+    guitar_mono: np.ndarray,
+    other_mono: np.ndarray,
+    vocals_mono: np.ndarray,
+    sr: int,
+    bpm: float,
+    lead_events: list[dict[str, Any]],
+    other_weight: float = 0.85,
+) -> list[dict[str, Any]]:
+    """
+    Detects instrumental lead solo windows where vocal energy is near-silent and upper-register
+    guitar energy peaks for >= 4s with >= 4 transcribed lead notes.
+    """
+    n_samples = len(guitar_mono)
+    dur = n_samples / float(sr)
+    total_sec = int(math.floor(dur))
+    if total_sec < 4 or not lead_events:
+        return []
+
+    go_mono = guitar_mono + (other_weight * other_mono if len(other_mono) == n_samples and other_weight > 0.0 else 0.0)
+    if len(go_mono) > 64:
+        sos_hi = signal.butter(4, 320.0, btype="highpass", fs=sr, output="sos")
+        go_hi_sig = signal.sosfiltfilt(sos_hi, go_mono)
+    else:
+        go_hi_sig = go_mono
+
+    v_rms = np.zeros(total_sec, dtype=np.float32)
+    go_hi = np.zeros(total_sec, dtype=np.float32)
+    for sec in range(total_sec):
+        a = sec * sr
+        b = (sec + 1) * sr
+        if len(vocals_mono) >= b:
+            v_rms[sec] = float(np.sqrt(np.mean(vocals_mono[a:b] ** 2)))
+        go_hi[sec] = float(np.sqrt(np.mean(go_hi_sig[a:b] ** 2)))
+
+    hi_thresh = min(0.032, max(0.014, float(np.percentile(go_hi, 75)) * 0.72))
+    raw_runs: list[tuple[int, int]] = []
+    in_run = False
+    run_start = 0
+    for sec in range(total_sec):
+        active = bool(v_rms[sec] < 0.028 and go_hi[sec] >= hi_thresh)
+        if active and not in_run:
+            in_run = True
+            run_start = sec
+        elif not active and in_run:
+            in_run = False
+            raw_runs.append((run_start, sec))
+    if in_run:
+        raw_runs.append((run_start, total_sec))
+
+    merged: list[tuple[int, int]] = []
+    for a, b in raw_runs:
+        if merged and a - merged[-1][1] <= 2:
+            merged[-1] = (merged[-1][0], b)
+        else:
+            merged.append((a, b))
+
+    beat_per_sec = max(40.0, float(bpm)) / 60.0
+    out: list[dict[str, Any]] = []
+    idx = 0
+    for ra, rb in merged:
+        if (rb - ra) < 4:
+            continue
+        pa = max(0.0, float(ra) - 0.5)
+        pb = min(dur, float(rb) + 0.5)
+        sb = round((pa * beat_per_sec) * 4.0) / 4.0
+        eb = round((pb * beat_per_sec) * 4.0) / 4.0
+        n_cnt = sum(1 for ev in lead_events if (sb - 0.25) <= float(ev["startBeat"]) <= (eb + 0.25))
+        if n_cnt < 4:
+            continue
+        idx += 1
+        out.append(
+            {
+                "id": f"solo-{idx}",
+                "label": f"Solo {idx} ({format_mmss(pa)}–{format_mmss(pb)})",
+                "startSec": round(pa, 2),
+                "endSec": round(pb, 2),
+                "startBeat": float(sb),
+                "endBeat": float(eb),
+                "noteCount": n_cnt,
+            }
+        )
+    return out
+
+
+def separate_stems_with_roformer(
+    roformer_model: Any,
+    cfg: dict[str, Any],
+    stereo: np.ndarray,
+    passes: int = 1,
+) -> dict[str, np.ndarray]:
+    """Runs BS-RoFormer-SW 6-stem separation with Hann overlap-add on CUDA (float16)."""
+    chunk_size = int(cfg["audio"]["chunk_size"])
+    instruments: list[str] = list(cfg["training"]["instruments"])
+    num_overlap = 3 if passes >= 3 else 2
+    step = chunk_size // num_overlap
+    N = stereo.shape[1]
+    pad_len = max(0, chunk_size - N)
+    x = np.pad(stereo, ((0, 0), (0, pad_len))) if pad_len > 0 else stereo
+    n_pad = x.shape[1]
+    win = np.hanning(chunk_size + 2)[1:-1].astype(np.float32)
+
+    starts = list(range(0, max(1, n_pad - chunk_size + 1), step))
+    if starts[-1] + chunk_size < n_pad:
+        starts.append(n_pad - chunk_size)
+
+    out = np.zeros((len(instruments), 2, n_pad), dtype=np.float32)
+    wsum = np.zeros(n_pad, dtype=np.float32)
+    with torch.no_grad():
+        for i in range(0, len(starts), 2):
+            batch_sts = starts[i : i + 2]
+            segs = torch.from_numpy(np.stack([x[:, st : st + chunk_size] for st in batch_sts])).to("cuda")
+            with torch.amp.autocast("cuda", dtype=torch.float16):
+                preds = roformer_model(segs).float().cpu().numpy()
+            for bi, st in enumerate(batch_sts):
+                out[:, :, st : st + chunk_size] += preds[bi] * win[None, None, :]
+                wsum[st : st + chunk_size] += win
+    out /= np.maximum(wsum, 1e-6)[None, None, :]
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return {name: out[idx, :, :N].copy() for idx, name in enumerate(instruments)}
+
+
+def write_job_midi_file(
+    out_path: pathlib.Path,
+    bpm: float,
+    tracks: list[dict[str, Any]],
+    raw_ymt3_notes: list[dict[str, Any]] | None = None,
+) -> bool:
+    """Exports separated FretForge tracks (plus raw YourMT3+ GM tracks) into a Standard MIDI file."""
+    import mido  # noqa: WPS433
+
+    ppq = 480
+    mid = mido.MidiFile(ticks_per_beat=ppq)
+
+    tempo_trk = mido.MidiTrack()
+    tempo_trk.append(mido.MetaMessage("track_name", name="FretForge Tempo", time=0))
+    tempo_trk.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(max(40.0, min(220.0, float(bpm)))), time=0))
+    tempo_trk.append(mido.MetaMessage("end_of_track", time=0))
+    mid.tracks.append(tempo_trk)
+
+    role_prog = {
+        "lead": (0, 29),
+        "solo_only": (1, 30),
+        "poly_guitar": (2, 27),
+        "chords": (3, 27),
+        "bass": (4, 33),
+        "vocals": (5, 52),
+        "piano": (6, 0),
+    }
+
+    for tr in tracks:
+        evs = tr.get("events") or []
+        if not evs:
+            continue
+        ch, prog = role_prog.get(str(tr.get("role", "lead")), (7, 27))
+        mt = mido.MidiTrack()
+        mt.append(mido.MetaMessage("track_name", name=str(tr.get("name", tr.get("id", "Track")))[:48], time=0))
+        mt.append(mido.Message("program_change", channel=ch, program=prog, time=0))
+
+        msgs: list[tuple[int, int, str, int, int]] = []
+        for ev in evs:
+            t_on = max(0, int(round(float(ev.get("startBeat", 0.0)) * ppq)))
+            t_off = max(t_on + 24, int(round((float(ev.get("startBeat", 0.0)) + max(0.125, float(ev.get("durationBeats", 0.5)))) * ppq)))
+            pitches = [max(21, min(108, int(p))) for p in (ev.get("midiPitches") or [])]
+            for p in pitches:
+                msgs.append((t_on, 1, "note_on", p, 96))
+                msgs.append((t_off, 0, "note_off", p, 0))
+        msgs.sort(key=lambda x: (x[0], x[1], x[3]))
+        prev_tick = 0
+        for tick, _, kind, pitch, vel in msgs:
+            dt = max(0, tick - prev_tick)
+            prev_tick = tick
+            mt.append(mido.Message(kind, channel=ch, note=pitch, velocity=vel, time=dt))
+        mt.append(mido.MetaMessage("end_of_track", time=0))
+        mid.tracks.append(mt)
+
+    if raw_ymt3_notes:
+        by_prog: dict[int, list[dict[str, Any]]] = {}
+        for n in raw_ymt3_notes:
+            p = max(0, min(127, int(n.get("program", 0))))
+            by_prog.setdefault(p, []).append(n)
+        ch_idx = 10  # skip ch 9 percussion
+        for prog in sorted(by_prog.keys()):
+            ch = ch_idx % 16
+            if ch == 9:
+                ch = 10
+            ch_idx = ch + 1
+            notes_p = by_prog[prog]
+            mt = mido.MidiTrack()
+            mt.append(mido.MetaMessage("track_name", name=f"Raw YourMT3+ Prog {prog} ({len(notes_p)})", time=0))
+            mt.append(mido.Message("program_change", channel=ch, program=prog, time=0))
+            beat_per_sec = max(40.0, float(bpm)) / 60.0
+            msgs_r: list[tuple[int, int, str, int, int]] = []
+            for n in notes_p:
+                t_on = max(0, int(round(float(n["start_sec"]) * beat_per_sec * ppq)))
+                t_off = max(t_on + 24, int(round((float(n["start_sec"]) + max(0.04, float(n["dur_sec"]))) * beat_per_sec * ppq)))
+                pitch = max(21, min(108, int(n["midi"])))
+                msgs_r.append((t_on, 1, "note_on", pitch, 88))
+                msgs_r.append((t_off, 0, "note_off", pitch, 0))
+            msgs_r.sort(key=lambda x: (x[0], x[1], x[3]))
+            prev_tick = 0
+            for tick, _, kind, pitch, vel in msgs_r:
+                dt = max(0, tick - prev_tick)
+                prev_tick = tick
+                mt.append(mido.Message(kind, channel=ch, note=pitch, velocity=vel, time=dt))
+            mt.append(mido.MetaMessage("end_of_track", time=0))
+            mid.tracks.append(mt)
+
+    mid.save(str(out_path))
+    return True
+
+
+def separate_and_transcribe(
+    raw_bytes: bytes,
+    filename: str,
+    passes: int = 1,
+    clip_start_sec: float | None = None,
+    clip_end_sec: float | None = None,
+    splitter: str = "auto",
+) -> dict[str, Any]:
     passes = max(1, min(5, int(passes)))
     shifts = max(0, min(4, passes - 1))
     t_start = time.time()
     ext = pathlib.Path(filename).suffix.lower() or ".wav"
     title = pathlib.Path(filename).stem or "AI Separated Song"
     stereo, sr = decode_audio_to_stereo_44k(raw_bytes, ext)
+    full_duration_sec = stereo.shape[1] / float(sr)
+
+    c0_used: float | None = None
+    c1_used: float | None = None
+    if clip_start_sec is not None or clip_end_sec is not None:
+        c0 = max(0.0, float(clip_start_sec or 0.0))
+        c1 = full_duration_sec if clip_end_sec is None else min(full_duration_sec, float(clip_end_sec))
+        if c0 >= full_duration_sec - 0.4 or (c1 - c0) < 0.5:
+            raise ValueError("Invalid clip range: Clip End must be at least 0.5s after Clip Start and within song duration.")
+        s0 = max(0, int(round(c0 * sr)))
+        s1 = min(stereo.shape[1], int(round(c1 * sr)))
+        stereo = stereo[:, s0:s1]
+        c0_used = round(c0, 2)
+        c1_used = round(c1, 2)
+        title = f"{title} ({format_mmss(c0)}–{format_mmss(c1)})"
+
     duration_sec = stereo.shape[1] / float(sr)
 
     mono_full = np.mean(stereo, axis=0)
@@ -1377,30 +1722,49 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
             "bpm": 90,
             "detectedKey": None,
             "durationSec": round(duration_sec, 2),
+            "fullDurationSec": round(full_duration_sec, 2),
+            "clipStartSec": c0_used,
+            "clipEndSec": c1_used,
             "passes": passes,
+            "splitter": ENGINE.splitter_label(splitter),
             "recoveredGapNotes": 0,
             "guitarCoveragePct": 0.0,
-            "engine": ENGINE.engine_label(),
+            "engine": ENGINE.engine_label(splitter),
             "gpuName": ENGINE.gpu_name,
             "device": ENGINE.device,
+            "soloSections": [],
+            "midiUrl": None,
             "stems": {},
             "tracks": [],
         }
 
     model, ymt3_model, bp_sess = ENGINE.ensure_loaded()
-    wav_tensor = torch.from_numpy(stereo).unsqueeze(0).to(ENGINE.device)  # (1, 2, N)
-
-    random.seed(42)
-    torch.manual_seed(42)
-    if ENGINE.device == "cuda":
-        torch.cuda.manual_seed_all(42)
-    with torch.no_grad():
-        sources = apply_model(model, wav_tensor, device=ENGINE.device, shifts=shifts, split=True, overlap=0.25)[0]
-
-    source_names: list[str] = list(model.sources)  # ['drums', 'bass', 'other', 'vocals', 'guitar', 'piano']
-    stems_np: dict[str, np.ndarray] = {}
-    for idx, name in enumerate(source_names):
-        stems_np[name] = sources[idx].cpu().numpy()  # (2, N)
+    used_splitter = ENGINE.splitter_label(splitter)
+    if used_splitter == "BS-RoFormer-SW":
+        rf_pair = ENGINE.ensure_roformer()
+        if rf_pair is not None:
+            rf_model, rf_cfg = rf_pair
+            stems_np = separate_stems_with_roformer(rf_model, rf_cfg, stereo, passes=passes)
+        else:
+            used_splitter = "htdemucs_6s"
+            wav_tensor = torch.from_numpy(stereo).unsqueeze(0).to(ENGINE.device)
+            random.seed(42)
+            torch.manual_seed(42)
+            if ENGINE.device == "cuda":
+                torch.cuda.manual_seed_all(42)
+            with torch.no_grad():
+                sources = apply_model(model, wav_tensor, device=ENGINE.device, shifts=shifts, split=True, overlap=0.25)[0]
+            stems_np = {name: sources[idx].cpu().numpy() for idx, name in enumerate(list(model.sources))}
+    else:
+        wav_tensor = torch.from_numpy(stereo).unsqueeze(0).to(ENGINE.device)  # (1, 2, N)
+        random.seed(42)
+        torch.manual_seed(42)
+        if ENGINE.device == "cuda":
+            torch.cuda.manual_seed_all(42)
+        with torch.no_grad():
+            sources = apply_model(model, wav_tensor, device=ENGINE.device, shifts=shifts, split=True, overlap=0.25)[0]
+        source_names: list[str] = list(model.sources)  # ['drums', 'bass', 'other', 'vocals', 'guitar', 'piano']
+        stems_np = {name: sources[idx].cpu().numpy() for idx, name in enumerate(source_names)}
     if ENGINE.device == "cuda":
         torch.cuda.empty_cache()
 
@@ -1430,9 +1794,18 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
     guitar_mono = np.mean(guitar_st, axis=0)
     guitar_rms = float(np.sqrt(np.mean(guitar_mono * guitar_mono)))
     other_rms = float(np.sqrt(np.mean(other_mono * other_mono)))
+    piano_rms = float(np.sqrt(np.mean(piano_mono * piano_mono)))
+
+    other_solo_w = 0.0 if used_splitter == "BS-RoFormer-SW" else 0.85
+    lead_solo_src_g = piano_st if (guitar_rms < 0.004 and other_rms < 0.004 and piano_rms >= 0.015) else guitar_st
+    lead_solo_st = extract_center_solo_stem(
+        lead_solo_src_g, other_st, sr, beta=1.05, hpf_hz=210.0, other_weight=other_solo_w
+    )
+    if max(guitar_rms, other_rms, piano_rms) >= 0.010 and float(np.sqrt(np.mean(lead_solo_st * lead_solo_st))) >= 0.004:
+        to_save["lead_solo"] = lead_solo_st
+
     if other_rms > 0.012:
         to_save["guitar_plus_other"] = guitar_st + other_st
-    piano_rms = float(np.sqrt(np.mean(piano_mono * piano_mono)))
     if piano_rms >= 0.005:
         to_save["piano"] = piano_st
     for s_key, arr in to_save.items():
@@ -1445,6 +1818,8 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
 
     bass_mono = np.mean(stems_np.get("bass", np.zeros_like(stereo)), axis=0)
     vocals_mono = np.mean(stems_np.get("vocals", np.zeros_like(stereo)), axis=0)
+    bass_rms = float(np.sqrt(np.mean(bass_mono * bass_mono)))
+    vocals_rms = float(np.sqrt(np.mean(vocals_mono * vocals_mono)))
 
     tracks: list[dict[str, Any]] = []
     recovered: list[dict[str, Any]] = []
@@ -1458,14 +1833,20 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
     bass_ev: list[dict[str, Any]] = []
     vox_ev: list[dict[str, Any]] = []
     piano_ev: list[dict[str, Any]] = []
+    ymt3_notes: list[dict[str, Any]] = []
 
-    is_zero_guitar_piano_only = guitar_rms < 0.004 and other_rms < 0.004 and piano_rms >= 0.015
+    is_zero_guitar_piano_only = (
+        guitar_rms < 0.004 and other_rms < 0.004 and piano_rms >= 0.015
+    ) or (
+        other_rms < 0.002 and bass_rms < 0.002 and vocals_rms < 0.002 and piano_rms >= 0.015
+    )
+    route_other_mono = other_mono * (0.30 if used_splitter == "BS-RoFormer-SW" else 1.0)
     if ymt3_model is not None and not (is_zero_guitar_piano_only and bp_sess is not None):
         ymt3_notes = infer_yourmt3_full_mix(ymt3_model, mono_full, sr, ENGINE.device, passes=passes, bsz=8)
         routed = route_yourmt3_tracks(
             ymt3_notes,
             guitar_mono,
-            other_mono,
+            route_other_mono,
             vocals_mono,
             piano_mono,
             sr,
@@ -1529,22 +1910,54 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
             raw_piano = infer_basic_pitch(bp_sess, piano_mono, sr, min_midi=36, max_midi=88, local_chunk_norm=True)
             piano_ev = raw_notes_to_track_events(raw_piano, bpm, "ai-piano", "poly")
 
+    solo_sections: list[dict[str, Any]] = []
     if guitar_lead_ev:
         lead_stem_key = (
             "piano"
             if piano_guitar_fallback and "piano" in stem_urls
-            else ("guitar_plus_other" if "guitar_plus_other" in stem_urls else "guitar")
+            else ("lead_solo" if "lead_solo" in stem_urls else ("guitar_plus_other" if "guitar_plus_other" in stem_urls else "guitar"))
         )
         tracks.append(
             {
                 "id": "lead",
                 "name": f"Guitar Lead / Solo ({len(guitar_lead_ev)})",
                 "role": "lead",
-                "stemKey": lead_stem_key,
+                "stemKey": "piano" if piano_guitar_fallback and "piano" in stem_urls else ("guitar_plus_other" if ("guitar_plus_other" in stem_urls and used_splitter != "BS-RoFormer-SW") else "guitar"),
                 "uncertainCount": sum(1 for e in guitar_lead_ev if e["uncertain"]),
                 "events": guitar_lead_ev,
             }
         )
+        solo_sections = detect_solo_sections(
+            lead_solo_src_g.mean(axis=0),
+            other_mono,
+            vocals_mono,
+            sr,
+            bpm,
+            guitar_lead_ev,
+            other_weight=0.25 if used_splitter == "BS-RoFormer-SW" else 0.85,
+        )
+        if solo_sections:
+            solo_ev = [
+                {**ev, "id": f"ai-solo-{idx + 1}"}
+                for idx, ev in enumerate(
+                    [
+                        e
+                        for e in guitar_lead_ev
+                        if any((s["startBeat"] - 0.25) <= float(e["startBeat"]) <= (s["endBeat"] + 0.25) for s in solo_sections)
+                    ]
+                )
+            ]
+            if 0 < len(solo_ev) < len(guitar_lead_ev):
+                tracks.append(
+                    {
+                        "id": "solos_only",
+                        "name": f"Solos Only ({len(solo_ev)} · {len(solo_sections)} solos)",
+                        "role": "solo_only",
+                        "stemKey": lead_stem_key,
+                        "uncertainCount": sum(1 for e in solo_ev if e["uncertain"]),
+                        "events": solo_ev,
+                    }
+                )
     if guitar_poly_ev:
         tracks.append(
             {
@@ -1607,11 +2020,19 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
             }
         )
 
+    midi_url: str | None = None
+    try:
+        midi_path = job_dir / "transcription.mid"
+        if write_job_midi_file(midi_path, bpm, tracks, raw_ymt3_notes=ymt3_notes if used_yourmt3 else None):
+            midi_url = f"/api/midi/{job_id}/transcription.mid"
+    except Exception as midi_err:
+        print(f"[warn] MIDI export failed: {midi_err}", file=sys.stderr, flush=True)
+
     elapsed = round(time.time() - t_start, 2)
     engine_str = (
-        f"htdemucs_6s + YourMT3+ MoE ({ENGINE.device})"
+        f"{used_splitter} + YourMT3+ MoE ({ENGINE.device})"
         if used_yourmt3
-        else f"htdemucs_6s + basic-pitch-onnx ({ENGINE.device})"
+        else f"{used_splitter} + basic-pitch-onnx ({ENGINE.device})"
     )
     return {
         "jobId": job_id,
@@ -1619,13 +2040,19 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
         "bpm": int(round(bpm)),
         "detectedKey": detected_key,
         "durationSec": round(duration_sec, 2),
+        "fullDurationSec": round(full_duration_sec, 2),
+        "clipStartSec": c0_used,
+        "clipEndSec": c1_used,
         "elapsedSec": elapsed,
         "passes": passes,
+        "splitter": used_splitter,
         "recoveredGapNotes": len(recovered),
         "guitarCoveragePct": coverage_pct,
         "engine": engine_str,
         "gpuName": ENGINE.gpu_name,
         "device": ENGINE.device,
+        "soloSections": solo_sections,
+        "midiUrl": midi_url,
         "stems": stem_urls,
         "tracks": tracks,
     }
@@ -1650,7 +2077,10 @@ class AiStudioHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename, X-Passes")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, X-Filename, X-Passes, X-Clip-Start, X-Clip-End, X-Splitter",
+            )
 
     def _send_json(self, code: int, payload: Any) -> None:
         raw = json.dumps(payload).encode("utf-8")
@@ -1676,11 +2106,33 @@ class AiStudioHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "engine": ENGINE.engine_label(),
                     "transcriber": "yourmt3+" if ENGINE.has_yourmt3() else "basic-pitch-onnx",
+                    "splitter": ENGINE.splitter_label(),
+                    "splitters": ["roformer", "demucs"] if ENGINE.has_roformer() else ["demucs"],
+                    "roformerReady": ENGINE.has_roformer(),
                     "gpuName": ENGINE.gpu_name,
                     "device": ENGINE.device,
-                    "stems": ["drums", "bass", "other", "vocals", "guitar", "piano"],
+                    "stems": ["drums", "bass", "other", "vocals", "guitar", "piano", "lead_solo"],
                 },
             )
+            return
+
+        if parsed.path.startswith("/api/midi/"):
+            parts = [p for p in parsed.path[len("/api/midi/") :].split("/") if p]
+            if len(parts) == 2:
+                job_id, mid_name = parts
+                if job_id.isalnum() and mid_name == "transcription.mid":
+                    target = (STEMS_ROOT / job_id / mid_name).resolve()
+                    if STEMS_ROOT.resolve() in target.parents and target.exists():
+                        data = target.read_bytes()
+                        self.send_response(HTTPStatus.OK)
+                        self._send_cors()
+                        self.send_header("Content-Type", "audio/midi")
+                        self.send_header("Content-Disposition", 'attachment; filename="transcription.mid"')
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "MIDI file not found."})
             return
 
         if parsed.path.startswith("/api/stems/"):
@@ -1721,10 +2173,28 @@ class AiStudioHandler(BaseHTTPRequestHandler):
             passes = max(1, min(5, int(raw_passes)))
         except ValueError:
             passes = 1
+        raw_clip_start = self.headers.get("X-Clip-Start") or (qs.get("clipStart", [""])[0])
+        raw_clip_end = self.headers.get("X-Clip-End") or (qs.get("clipEnd", [""])[0])
+        splitter = self.headers.get("X-Splitter") or (qs.get("splitter", ["auto"])[0])
+        try:
+            clip_start_sec = float(raw_clip_start) if str(raw_clip_start).strip() != "" else None
+            clip_end_sec = float(raw_clip_end) if str(raw_clip_end).strip() != "" else None
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid X-Clip-Start / X-Clip-End header number."})
+            return
         raw_bytes = self.rfile.read(length)
         try:
-            result = separate_and_transcribe(raw_bytes, filename, passes=passes)
+            result = separate_and_transcribe(
+                raw_bytes,
+                filename,
+                passes=passes,
+                clip_start_sec=clip_start_sec,
+                clip_end_sec=clip_end_sec,
+                splitter=splitter,
+            )
             self._send_json(HTTPStatus.OK, result)
+        except ValueError as verr:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(verr)})
         except Exception as err:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(err)})
 
@@ -1757,11 +2227,28 @@ def run_self_test() -> int:
         ymt3_gpu_notes = len(ymt3_probe)
 
     res_sil = separate_and_transcribe(sil_wav.read_bytes(), "silence.wav", passes=1)
+    bad_clip_rejected = False
+    try:
+        separate_and_transcribe(fb_wav.read_bytes(), "full_band_solo.wav", passes=1, clip_start_sec=10.0, clip_end_sec=2.0)
+    except ValueError:
+        bad_clip_rejected = True
+
+    midi_ok = False
+    if res_fb.get("midiUrl") and res_fb.get("jobId"):
+        import mido  # noqa: WPS433
+
+        mid_p = STEMS_ROOT / res_fb["jobId"] / "transcription.mid"
+        if mid_p.exists():
+            mf = mido.MidiFile(str(mid_p))
+            midi_ok = len(mf.tracks) >= 2
+
     summary = {
         "device": ENGINE.device,
         "gpuName": ENGINE.gpu_name,
         "engine": ENGINE.engine_label(),
+        "roformerReady": ENGINE.has_roformer(),
         "fixture_engine_used": res_fb["engine"],
+        "splitter": res_fb.get("splitter"),
         "yourmt3_loaded": ymt3_loaded,
         "yourmt3_gpu_notes": ymt3_gpu_notes,
         "passes": res_fb["passes"],
@@ -1771,13 +2258,16 @@ def run_self_test() -> int:
         "full_band_bpm": res_fb["bpm"],
         "full_band_tracks": [t["name"] for t in res_fb["tracks"]],
         "full_band_stems": sorted(res_fb["stems"].keys()),
+        "has_lead_solo_stem": "lead_solo" in res_fb["stems"],
+        "midi_valid": midi_ok,
+        "bad_clip_rejected": bad_clip_rejected,
         "solo_notes_matched": matched,
         "solo_notes_expected": len(expected_solo),
         "silence_tracks": len(res_sil["tracks"]),
     }
     print(json.dumps(summary, indent=2))
     ymt3_ok = (not YOURMT3_CKPT.exists()) or (ymt3_loaded and ymt3_gpu_notes >= 15)
-    return 0 if (ymt3_ok and matched >= 7 and len(res_fb["tracks"]) >= 2 and len(res_sil["tracks"]) == 0) else 1
+    return 0 if (ymt3_ok and matched >= 7 and len(res_fb["tracks"]) >= 2 and "lead_solo" in res_fb["stems"] and midi_ok and bad_clip_rejected and len(res_sil["tracks"]) == 0) else 1
 
 
 def main() -> int:

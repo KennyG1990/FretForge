@@ -187,6 +187,7 @@ export interface ChordDefinition {
 
 export type TrackRole =
   | "lead"
+  | "solo_only"
   | "poly_guitar"
   | "chords"
   | "bass"
@@ -194,6 +195,16 @@ export type TrackRole =
   | "piano"
   | "other"
   | "midi";
+
+export interface SoloSection {
+  id: string;
+  label: string;
+  startSec: number;
+  endSec: number;
+  startBeat: number;
+  endBeat: number;
+  noteCount: number;
+}
 
 export interface SongTrack {
   id: string;
@@ -217,6 +228,7 @@ export interface SongDefinition {
   events: ExpectedEvent[];
   tracks?: SongTrack[];
   activeTrackId?: string;
+  soloSections?: SoloSection[];
   audioAssetId?: string;
   availableStems?: string[];
   rightsMetadata: RightsMetadata;
