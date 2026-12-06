@@ -34,6 +34,7 @@ export interface TranscribeResult {
   uncertainCount: number;
   durationSec: number;
   engineLabel?: string;
+  detectedKey?: string | null;
   passes?: number;
   recoveredGapNotes?: number;
   coveragePct?: number;
@@ -403,6 +404,7 @@ interface AiServerResponse {
   jobId: string;
   title: string;
   bpm: number;
+  detectedKey?: string | null;
   durationSec: number;
   elapsedSec?: number;
   passes?: number;
@@ -478,6 +480,7 @@ export async function transcribeAudioFileWithAiStudio(
     uncertainCount: active?.uncertainCount ?? 0,
     durationSec: data.durationSec,
     engineLabel: data.engine,
+    detectedKey: data.detectedKey ?? null,
     passes: data.passes ?? clampedPasses,
     recoveredGapNotes: data.recoveredGapNotes ?? 0,
     coveragePct: data.guitarCoveragePct,

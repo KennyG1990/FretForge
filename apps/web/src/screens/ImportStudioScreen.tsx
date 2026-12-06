@@ -37,6 +37,7 @@ const STEM_LABELS: Record<string, string> = {
   guitar: "Isolated Guitar Stem",
   guitar_plus_other: "Guitar + Lead Residual (Guitar + Other)",
   backing_no_guitar: "Backing Track (Guitar Muted)",
+  piano: "Isolated Piano / Keys Stem",
   bass: "Isolated Bass Stem",
   vocals: "Isolated Vocals Stem",
 };
@@ -150,9 +151,10 @@ export function ImportStudioScreen({
         const trackSummary = res.song.tracks?.map((t) => t.name).join(" · ") || `${totalEvents} events`;
         const usedPasses = res.passes ?? passes;
         const recovered = res.recoveredGapNotes ?? 0;
+        const keyNote = res.detectedKey ? ` · Key: ${res.detectedKey}` : "";
         const covNote = res.coveragePct !== undefined ? ` · Coverage: ${res.coveragePct}%` : "";
         setStatusMessage(
-          `Transcribed full ${res.durationSec.toFixed(1)}s track at ~${res.song.bpm} BPM (${res.engineLabel ?? engineChoice} · Passes: ${usedPasses}${recovered > 0 ? ` · Recovered gap notes: +${recovered}` : ""}${covNote}): ${res.song.events.length} events (${res.uncertainCount} uncertain marked with ?). Tracks: ${trackSummary}.`
+          `Transcribed full ${res.durationSec.toFixed(1)}s track at ~${res.song.bpm} BPM${keyNote} (${res.engineLabel ?? engineChoice} · Passes: ${usedPasses}${recovered > 0 ? ` · Recovered gap notes: +${recovered}` : ""}${covNote}): ${res.song.events.length} events (${res.uncertainCount} uncertain marked with ?). Tracks: ${trackSummary}.`
         );
       }
     } catch (err) {
