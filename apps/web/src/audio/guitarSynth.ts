@@ -1,5 +1,20 @@
 import { sharedAudioEngine } from "./audioEngine";
 
+let masterVolume = 0.75;
+
+function clampVolume(v: number): number {
+  if (!Number.isFinite(v)) return 0.75;
+  return Math.max(0, Math.min(1, v));
+}
+
+export function getMasterVolume(): number {
+  return masterVolume;
+}
+
+export function setMasterVolume(v: number): void {
+  masterVolume = clampVolume(v);
+}
+
 function midiToHz(midi: number, a4Hz = 440): number {
   return a4Hz * Math.pow(2, (midi - 69) / 12);
 }
@@ -12,8 +27,14 @@ export async function playSynthPluck(
   midi: number,
   durationSec = 1.15,
   a4Hz = 440,
-  delaySec = 0
+  delaySec = 0,
+  volumeOverride?: number
 ): Promise<void> {
+  const vol = clampVolume(volumeOverride ?? masterVolume);
+  if (vol <= 0.001) {
+    return;
+  }
+
   const ctx = sharedAudioEngine.getAudioContext();
   if (ctx.state === "suspended") {
     await ctx.resume();
@@ -29,8 +50,9 @@ export async function playSynthPluck(
   filter.frequency.setValueAtTime(Math.min(freq * 6, 4800), startAt);
   filter.frequency.exponentialRampToValueAtTime(Math.max(freq * 1.4, 240), startAt + durationSec);
 
+  const peakGain = Math.max(0.002, 0.32 * vol);
   master.gain.setValueAtTime(0.0001, startAt);
-  master.gain.linearRampToValueAtTime(0.24, startAt + 0.008);
+  master.gain.linearRampToValueAtTime(peakGain, startAt + 0.008);
   master.gain.exponentialRampToValueAtTime(0.0008, startAt + durationSec);
 
   const osc1 = ctx.createOscillator();
@@ -62,13 +84,29 @@ export async function playSynthPluck(
   }, lockMs);
 }
 
-export async function playSynthChord(midis: number[], a4Hz = 440): Promise<void> {
+export async function playSynthChord(
+  midis: number[],
+  a4Hz = 440,
+  volumeOverride?: number
+): Promise<void> {
+  const vol = clampVolume(volumeOverride ?? masterVolume);
+  if (vol <= 0.001 || midis.length === 0) {
+    return;
+  }
+  const perNoteVol = clampVolume(vol / Math.sqrt(Math.max(1, midis.length / 2)));
   for (let i = 0; i < midis.length; i++) {
-    await playSynthPluck(midis[i], 1.4, a4Hz, i * 0.032);
+    await playSynthPluck(midis[i], 1.4, a4Hz, i * 0.032, perNoteVol);
   }
 }
 
-export async function playMetronomeClick(accent: boolean): Promise<void> {
+export async function playMetronomeClick(
+  accent: boolean,
+  volumeOverride?: number
+): Promise<void> {
+  const vol = clampVolume(volumeOverride ?? masterVolume);
+  if (vol <= 0.001) {
+    return;
+  }
   const ctx = sharedAudioEngine.getAudioContext();
   if (ctx.state === "suspended") {
     await ctx.resume();
@@ -78,7 +116,7 @@ export async function playMetronomeClick(accent: boolean): Promise<void> {
   const gain = ctx.createGain();
   osc.type = "sine";
   osc.frequency.setValueAtTime(accent ? 1320 : 880, now);
-  gain.gain.setValueAtTime(accent ? 0.22 : 0.13, now);
+  gain.gain.setValueAtTime((accent ? 0.24 : 0.14) * vol, now);
   gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.045);
 
   osc.connect(gain);

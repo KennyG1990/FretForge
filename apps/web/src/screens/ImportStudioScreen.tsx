@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { TabHighway } from "../components/TabHighway";
+import { downloadTextFile, exportSongToMusicXml } from "../music/notation";
 import { parseAsciiTab } from "../importers/asciiTabParser";
 import {
   transcribeAudioFile,
@@ -25,6 +26,8 @@ E|--0-------------|`;
 
 interface ImportStudioScreenProps {
   a4Hz: number;
+  playbackVolume: number;
+  onChangeVolume: (v: number) => void;
   onSaveSong: (song: SongDefinition) => void;
   onGoToSongs: () => void;
 }
@@ -33,6 +36,8 @@ type ImportSubTab = "audio" | "ascii" | "score" | "links";
 
 export function ImportStudioScreen({
   a4Hz,
+  playbackVolume,
+  onChangeVolume,
   onSaveSong,
   onGoToSongs,
 }: ImportStudioScreenProps) {
@@ -212,6 +217,20 @@ export function ImportStudioScreen({
       };
       return { ...prev, events: [...prev.events, next] };
     });
+  };
+
+  const handleExportMusicXml = () => {
+    if (!draftSong || draftSong.events.length === 0) return;
+    try {
+      const xml = exportSongToMusicXml(draftSong);
+      const slug =
+        draftSong.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") ||
+        "fretforge-export";
+      downloadTextFile(`${slug}.musicxml`, xml);
+      setStatusMessage(`Exported "${draftSong.title}" to MusicXML (.musicxml) sheet notation.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to export MusicXML.");
+    }
   };
 
   const handleSaveSong = () => {
@@ -485,15 +504,25 @@ export function ImportStudioScreen({
                   />
                 </label>
               </div>
-              <button
-                type="button"
-                className="primary"
-                disabled={draftSong.events.length === 0}
-                onClick={handleSaveSong}
-                data-testid="import-save-song-btn"
-              >
-                Save to My Songs
-              </button>
+              <div className="ff-row">
+                <button
+                  type="button"
+                  disabled={draftSong.events.length === 0}
+                  onClick={handleExportMusicXml}
+                  data-testid="import-export-musicxml-btn"
+                >
+                  Convert / Export MusicXML
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={draftSong.events.length === 0}
+                  onClick={handleSaveSong}
+                  data-testid="import-save-song-btn"
+                >
+                  Save to My Songs
+                </button>
+              </div>
             </div>
             {uncertainCount > 0 && (
               <small className="ff-muted">
@@ -509,6 +538,11 @@ export function ImportStudioScreen({
             assessmentsById={{}}
             backingAudioBuffer={backingBuffer}
             defaultGuideSound={true}
+            defaultViewMode="both"
+            volume={playbackVolume}
+            a4Hz={a4Hz}
+            onVolumeChange={onChangeVolume}
+            onExportMusicXml={handleExportMusicXml}
           />
 
           <div className="ff-panel" data-testid="tab-event-editor">

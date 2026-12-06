@@ -3,6 +3,7 @@ import { sharedAudioEngine } from "../audio/audioEngine";
 import { playSynthChord, playSynthPluck } from "../audio/guitarSynth";
 import { FeedbackOverlay } from "../components/FeedbackOverlay";
 import { FretboardDiagram } from "../components/FretboardDiagram";
+import { StaffNotation } from "../components/StaffNotation";
 import { TabHighway } from "../components/TabHighway";
 import { CHORD_LIBRARY } from "../content/curriculum";
 import {
@@ -30,11 +31,13 @@ interface LessonScreenProps {
   initialCheckpoint: SessionCheckpoint | null;
   handedness: Handedness;
   a4Hz: number;
+  playbackVolume: number;
   snapshot: EngineSnapshot | null;
   micRunning: boolean;
   micPermission: MicPermissionState;
   micError: string | null;
   onStartMic: () => Promise<boolean>;
+  onChangeVolume: (v: number) => void;
   onSaveCheckpoint: (cp: SessionCheckpoint | null) => void;
   onCompleteSession: (record: SessionRecord) => void;
   onExit: () => void;
@@ -45,11 +48,13 @@ export function LessonScreen({
   initialCheckpoint,
   handedness,
   a4Hz,
+  playbackVolume,
   snapshot,
   micRunning,
   micPermission,
   micError,
   onStartMic,
+  onChangeVolume,
   onSaveCheckpoint,
   onCompleteSession,
   onExit,
@@ -70,6 +75,7 @@ export function LessonScreen({
   const [latestFeedback, setLatestFeedback] = useState<Assessment | null>(null);
   const [stepSummaries, setStepSummaries] = useState<StepAssessmentSummary[]>([]);
   const [paused, setPaused] = useState(false);
+  const [hideFretboardHint, setHideFretboardHint] = useState(false);
 
   const startedAtRef = useRef<number>(Date.now());
   const lastSeqRef = useRef<number>(snapshot?.noteEvent.seq ?? 0);
@@ -140,6 +146,7 @@ export function LessonScreen({
         setTargetCursor(0);
         setAssessmentsById({});
         setLatestFeedback(null);
+        setHideFretboardHint(false);
       } else {
         setPhase("results");
         if (!completedSessionSentRef.current) {
@@ -329,15 +336,24 @@ export function LessonScreen({
 
   const handlePlayDemo = async () => {
     if (step.expectedEvents.length === 0) {
-      await playSynthPluck(40, 1.0, a4Hz);
+      await playSynthPluck(40, 1.0, a4Hz, 0, playbackVolume);
       return;
     }
     if (chordDef) {
-      await playSynthChord(chordDef.midiPitches, a4Hz);
+      await playSynthChord(chordDef.midiPitches, a4Hz, playbackVolume);
       return;
     }
     for (let i = 0; i < Math.min(step.expectedEvents.length, 6); i++) {
-      await playSynthPluck(step.expectedEvents[i].midiPitches[0], 0.65, a4Hz, i * 0.45);
+      await playSynthPluck(step.expectedEvents[i].midiPitches[0], 0.65, a4Hz, i * 0.45, playbackVolume);
+    }
+  };
+
+  const handleAuditionTarget = () => {
+    if (!currentTarget) return;
+    if (chordDef) {
+      void playSynthChord(chordDef.midiPitches, a4Hz, playbackVolume);
+    } else if (currentTarget.midiPitches.length > 0) {
+      void playSynthPluck(currentTarget.midiPitches[0], 0.9, a4Hz, 0, playbackVolume);
     }
   };
 
@@ -350,7 +366,19 @@ export function LessonScreen({
     setAssessmentsById({});
     setLatestFeedback(null);
     setStepSummaries([]);
+    setHideFretboardHint(false);
   };
+
+  const showStaffStatic =
+    step.displayMode === "staff" || step.displayMode === "staff_and_fretboard";
+  const feedbackVisualState =
+    latestFeedback?.status === "correct"
+      ? "correct"
+      : latestFeedback?.status === "incorrect"
+      ? "incorrect"
+      : latestFeedback?.status === "uncertain"
+      ? "uncertain"
+      : "none";
 
   return (
     <section style={{ display: "flex", flexDirection: "column", gap: 12 }} data-testid="lesson-screen">
@@ -404,21 +432,56 @@ export function LessonScreen({
         <div className="ff-panel" data-testid="lesson-phase-demo">
           <span className="ff-tag">DEMONSTRATE (ANIMATED FRETBOARD + SYNTH AUDIO)</span>
           <h3>{step.title}</h3>
-          <FretboardDiagram
-            handedness={handedness}
-            title={chordDef ? chordDef.fullName : step.title}
-            markers={chordDef?.fingers}
-            highlightTarget={
-              !chordDef && currentTarget
-                ? {
-                    stringIndex: currentTarget.stringIndex,
-                    fret: currentTarget.fret,
-                    finger: currentTarget.finger,
+          {showStaffStatic ? (
+            <div className="ff-grid">
+              <div className="ff-tile">
+                <StaffNotation
+                  mode="static"
+                  midiPitches={
+                    chordDef
+                      ? chordDef.midiPitches
+                      : currentTarget?.midiPitches ?? [40]
                   }
-                : undefined
-            }
-            strumFromString={chordDef?.strumStartString}
-          />
+                  chordName={chordDef?.name}
+                  showNoteLabel={true}
+                  onAudition={() => void handlePlayDemo()}
+                />
+              </div>
+              <div className="ff-tile">
+                <FretboardDiagram
+                  handedness={handedness}
+                  title={chordDef ? chordDef.fullName : step.title}
+                  markers={chordDef?.fingers}
+                  highlightTarget={
+                    !chordDef && currentTarget
+                      ? {
+                          stringIndex: currentTarget.stringIndex,
+                          fret: currentTarget.fret,
+                          finger: currentTarget.finger,
+                        }
+                      : undefined
+                  }
+                  strumFromString={chordDef?.strumStartString}
+                />
+              </div>
+            </div>
+          ) : (
+            <FretboardDiagram
+              handedness={handedness}
+              title={chordDef ? chordDef.fullName : step.title}
+              markers={chordDef?.fingers}
+              highlightTarget={
+                !chordDef && currentTarget
+                  ? {
+                      stringIndex: currentTarget.stringIndex,
+                      fret: currentTarget.fret,
+                      finger: currentTarget.finger,
+                    }
+                  : undefined
+              }
+              strumFromString={chordDef?.strumStartString}
+            />
+          )}
           <div className="ff-row">
             <button type="button" onClick={() => void handlePlayDemo()} data-testid="lesson-play-demo-btn">
               ♪ Play Audio Demo
@@ -490,10 +553,73 @@ export function LessonScreen({
               bpm={step.bpm}
               countInBeats={step.countInBeats}
               assessmentsById={assessmentsById}
+              defaultViewMode={
+                step.displayMode === "notation" || step.displayMode === "both"
+                  ? step.displayMode
+                  : "tab"
+              }
+              defaultGuideSound={!micRunning}
+              volume={playbackVolume}
+              a4Hz={a4Hz}
+              showHeadphoneHint={micRunning}
+              onVolumeChange={onChangeVolume}
               onClockTick={handleClockTick}
               onFinished={() => finishCurrentStep(assessmentsById)}
               onResetRun={() => setAssessmentsById({})}
             />
+          ) : showStaffStatic ? (
+            <>
+              <div className="ff-row">
+                <button type="button" onClick={handleAuditionTarget}>
+                  ♪ Hear Target Note
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHideFretboardHint((v) => !v)}
+                  data-testid="toggle-fretboard-hint"
+                >
+                  {hideFretboardHint
+                    ? "Show Fretboard Hint"
+                    : "Hide Fretboard Hint (Sight-Read)"}
+                </button>
+              </div>
+              <div className="ff-grid">
+                <div className="ff-tile">
+                  <StaffNotation
+                    mode="static"
+                    midiPitches={
+                      chordDef
+                        ? chordDef.midiPitches
+                        : currentTarget?.midiPitches ?? [40]
+                    }
+                    chordName={chordDef?.name}
+                    showNoteLabel={!hideFretboardHint}
+                    feedbackState={feedbackVisualState}
+                    onAudition={handleAuditionTarget}
+                  />
+                </div>
+                {step.displayMode !== "staff" && !hideFretboardHint && (
+                  <div className="ff-tile">
+                    <FretboardDiagram
+                      handedness={handedness}
+                      title={currentTarget?.label}
+                      markers={chordDef?.fingers}
+                      highlightTarget={
+                        !chordDef && currentTarget
+                          ? {
+                              stringIndex: currentTarget.stringIndex,
+                              fret: currentTarget.fret,
+                              finger: currentTarget.finger,
+                            }
+                          : undefined
+                      }
+                      strumFromString={chordDef?.strumStartString}
+                      feedbackState={feedbackVisualState}
+                    />
+                  </div>
+                )}
+              </div>
+            </>
           ) : (
             <FretboardDiagram
               handedness={handedness}
@@ -509,15 +635,7 @@ export function LessonScreen({
                   : undefined
               }
               strumFromString={chordDef?.strumStartString}
-              feedbackState={
-                latestFeedback?.status === "correct"
-                  ? "correct"
-                  : latestFeedback?.status === "incorrect"
-                  ? "incorrect"
-                  : latestFeedback?.status === "uncertain"
-                  ? "uncertain"
-                  : "none"
-              }
+              feedbackState={feedbackVisualState}
             />
           )}
 

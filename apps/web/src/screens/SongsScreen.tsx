@@ -1,12 +1,16 @@
 import { useMemo, useState } from "react";
 import { TabHighway } from "../components/TabHighway";
 import { ORIGINAL_SONGS } from "../content/curriculum";
+import { downloadTextFile, exportSongToMusicXml } from "../music/notation";
 import type { Lesson, SongDefinition } from "../types/contracts";
 
 interface SongsScreenProps {
   favoriteSongIds: string[];
   completedLessonIds: string[];
   customSongs: SongDefinition[];
+  a4Hz: number;
+  playbackVolume: number;
+  onChangeVolume: (v: number) => void;
   onToggleFavorite: (songId: string) => void;
   onStartScoredSong: (lesson: Lesson) => void;
   onDeleteCustomSong: (songId: string) => void;
@@ -33,6 +37,7 @@ export function songToPracticeLesson(song: SongDefinition): Lesson {
         title: song.title,
         instruction: "Follow the scrolling tablature and play each note or chord on the teal PLAY LINE.",
         mode: "timed_highway",
+        displayMode: "both",
         bpm: song.bpm,
         countInBeats: 4,
         expectedEvents: song.events,
@@ -46,6 +51,9 @@ export function SongsScreen({
   favoriteSongIds,
   completedLessonIds,
   customSongs,
+  a4Hz,
+  playbackVolume,
+  onChangeVolume,
   onToggleFavorite,
   onStartScoredSong,
   onDeleteCustomSong,
@@ -72,6 +80,12 @@ export function SongsScreen({
     });
   }, [allSongs, query, difficulty, onlyFavs, favoriteSongIds]);
 
+  const handleExportSongXml = (song: SongDefinition) => {
+    const xml = exportSongToMusicXml(song);
+    const safeName = song.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || song.id;
+    downloadTextFile(`${safeName}.musicxml`, xml);
+  };
+
   if (freePlaySong) {
     return (
       <section style={{ display: "flex", flexDirection: "column", gap: 14 }} data-testid="songs-freeplay-view">
@@ -86,7 +100,7 @@ export function SongsScreen({
             </button>
           </div>
           <p className="ff-notice">
-            Ungraded play-along mode: Guide Sound plays the guitar tab out loud; tempo, seek, and loop freely without affecting scores.
+            Ungraded play-along mode: Guide Sound plays every note/chord out loud (adjust Speed 0–100%, Volume 0–100%, or switch between Tab and Standard Musical Notation).
           </p>
           {freePlaySong.youtubeReferenceUrl && (
             <p className="ff-muted">
@@ -103,6 +117,11 @@ export function SongsScreen({
           countInBeats={4}
           assessmentsById={{}}
           defaultGuideSound={true}
+          defaultViewMode="both"
+          volume={playbackVolume}
+          a4Hz={a4Hz}
+          onVolumeChange={onChangeVolume}
+          onExportMusicXml={() => handleExportSongXml(freePlaySong)}
         />
       </section>
     );
@@ -187,7 +206,11 @@ export function SongsScreen({
                   >
                     {prereqMet ? "Scored Practice" : "Try Scored Practice"}
                   </button>
-                  <button type="button" onClick={() => setFreePlaySong(song)}>
+                  <button
+                    type="button"
+                    onClick={() => setFreePlaySong(song)}
+                    data-testid={`song-freeplay-${song.id}`}
+                  >
                     Free Play (Audible)
                   </button>
                   {song.rightsMetadata.source === "user_imported" && (

@@ -1,27 +1,36 @@
 import { useEffect, useRef, useState } from "react";
 import { playMetronomeClick, playSynthChord } from "../audio/guitarSynth";
+import { NotationTrainer } from "../components/NotationTrainer";
 import { CHORD_LIBRARY, COURSE_1_LESSONS } from "../content/curriculum";
 import { exportLessonJson, validateLessonJson } from "../engine/lessonSchema";
-import type { EngineSnapshot, Lesson, MicPermissionState } from "../types/contracts";
+import type { EngineSnapshot, Handedness, Lesson, MicPermissionState } from "../types/contracts";
 import { TunerScreen } from "./TunerScreen";
+
+export type ToolsSubTab = "tuner" | "notation" | "metronome" | "freeplay" | "authoring";
 
 interface ToolsScreenProps {
   snapshot: EngineSnapshot | null;
+  handedness: Handedness;
   a4Hz: number;
+  playbackVolume: number;
   onChangeA4: (hz: number) => void;
+  onChangeVolume: (v: number) => void;
   micRunning: boolean;
   micPermission: MicPermissionState;
   micError: string | null;
   onStartMic: () => Promise<boolean>;
   customLessons: Lesson[];
   onImportLesson: (lesson: Lesson) => void;
-  initialSubTab?: "tuner" | "metronome" | "freeplay" | "authoring";
+  initialSubTab?: ToolsSubTab;
 }
 
 export function ToolsScreen({
   snapshot,
+  handedness,
   a4Hz,
+  playbackVolume,
   onChangeA4,
+  onChangeVolume,
   micRunning,
   micPermission,
   micError,
@@ -30,9 +39,7 @@ export function ToolsScreen({
   onImportLesson,
   initialSubTab = "tuner",
 }: ToolsScreenProps) {
-  const [subTab, setSubTab] = useState<"tuner" | "metronome" | "freeplay" | "authoring">(
-    initialSubTab
-  );
+  const [subTab, setSubTab] = useState<ToolsSubTab>(initialSubTab);
 
   // Metronome state
   const [bpm, setBpm] = useState(84);
@@ -135,6 +142,14 @@ export function ToolsScreen({
           </button>
           <button
             type="button"
+            className={subTab === "notation" ? "active" : ""}
+            onClick={() => setSubTab("notation")}
+            data-testid="tools-tab-notation"
+          >
+            Notation Trainer
+          </button>
+          <button
+            type="button"
             className={subTab === "metronome" ? "active" : ""}
             onClick={() => setSubTab("metronome")}
             data-testid="tools-tab-metronome"
@@ -168,6 +183,18 @@ export function ToolsScreen({
           micRunning={micRunning}
           micPermission={micPermission}
           micError={micError}
+          onStartMic={onStartMic}
+        />
+      )}
+
+      {subTab === "notation" && (
+        <NotationTrainer
+          handedness={handedness}
+          a4Hz={a4Hz}
+          playbackVolume={playbackVolume}
+          snapshot={snapshot}
+          micRunning={micRunning}
+          onChangeVolume={onChangeVolume}
           onStartMic={onStartMic}
         />
       )}

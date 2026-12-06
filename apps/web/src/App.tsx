@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sharedAudioEngine } from "./audio/audioEngine";
+import { setMasterVolume } from "./audio/guitarSynth";
 import { AppShell } from "./components/AppShell";
-import { COURSE_1_LESSONS } from "./content/curriculum";
+import { COURSE_1_LESSONS, NOTATION_LESSONS } from "./content/curriculum";
 import { ChordLibraryScreen } from "./screens/ChordLibraryScreen";
 import { ImportStudioScreen } from "./screens/ImportStudioScreen";
 import { LearnScreen } from "./screens/LearnScreen";
@@ -9,7 +10,7 @@ import { LessonScreen } from "./screens/LessonScreen";
 import { OnboardingView } from "./screens/OnboardingView";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { SongsScreen } from "./screens/SongsScreen";
-import { ToolsScreen } from "./screens/ToolsScreen";
+import { ToolsScreen, type ToolsSubTab } from "./screens/ToolsScreen";
 import {
   loadProfileState,
   recordLessonSession,
@@ -30,7 +31,7 @@ import type {
 export function App() {
   const [profile, setProfile] = useState<ProfileState>(() => loadProfileState());
   const [screen, setScreen] = useState<ScreenId>("learn");
-  const [toolsSubTab, setToolsSubTab] = useState<"tuner" | "metronome" | "freeplay" | "authoring">("tuner");
+  const [toolsSubTab, setToolsSubTab] = useState<ToolsSubTab>("tuner");
   const [activeLesson, setActiveLesson] = useState<{
     lesson: Lesson;
     checkpoint: SessionCheckpoint | null;
@@ -101,10 +102,11 @@ export function App() {
   useEffect(() => {
     sharedAudioEngine.setA4Hz(profile.settings.a4Hz);
     sharedAudioEngine.setNoiseFloorDb(profile.settings.noiseFloorDb);
-  }, [profile.settings.a4Hz, profile.settings.noiseFloorDb]);
+    setMasterVolume(profile.settings.playbackVolume);
+  }, [profile.settings.a4Hz, profile.settings.noiseFloorDb, profile.settings.playbackVolume]);
 
   const allLessons = useMemo(
-    () => [...COURSE_1_LESSONS, ...profile.customLessons],
+    () => [...COURSE_1_LESSONS, ...NOTATION_LESSONS, ...profile.customLessons],
     [profile.customLessons]
   );
 
@@ -181,11 +183,13 @@ export function App() {
           initialCheckpoint={activeLesson.checkpoint}
           handedness={profile.settings.handedness}
           a4Hz={profile.settings.a4Hz}
+          playbackVolume={profile.settings.playbackVolume}
           snapshot={snapshot}
           micRunning={micState.running}
           micPermission={micState.permission}
           micError={micState.errorMessage}
           onStartMic={handleStartMic}
+          onChangeVolume={(v) => handleUpdateSettings({ playbackVolume: v })}
           onSaveCheckpoint={handleSaveCheckpoint}
           onCompleteSession={handleCompleteSession}
           onExit={() => setActiveLesson(null)}
@@ -204,12 +208,19 @@ export function App() {
             setToolsSubTab("tuner");
             setScreen("tools");
           }}
+          onOpenNotationTrainer={() => {
+            setToolsSubTab("notation");
+            setScreen("tools");
+          }}
         />
       ) : screen === "songs" ? (
         <SongsScreen
           favoriteSongIds={profile.favoriteSongIds}
           completedLessonIds={profile.completedLessonIds}
           customSongs={profile.customSongs}
+          a4Hz={profile.settings.a4Hz}
+          playbackVolume={profile.settings.playbackVolume}
+          onChangeVolume={(v) => handleUpdateSettings({ playbackVolume: v })}
           onToggleFavorite={(songId) =>
             setProfile((prev) => ({
               ...prev,
@@ -232,6 +243,8 @@ export function App() {
       ) : screen === "import" ? (
         <ImportStudioScreen
           a4Hz={profile.settings.a4Hz}
+          playbackVolume={profile.settings.playbackVolume}
+          onChangeVolume={(v) => handleUpdateSettings({ playbackVolume: v })}
           onSaveSong={(song) =>
             setProfile((prev) => ({
               ...prev,
@@ -251,8 +264,11 @@ export function App() {
       ) : screen === "tools" ? (
         <ToolsScreen
           snapshot={snapshot}
+          handedness={profile.settings.handedness}
           a4Hz={profile.settings.a4Hz}
+          playbackVolume={profile.settings.playbackVolume}
           onChangeA4={(hz) => handleUpdateSettings({ a4Hz: hz })}
+          onChangeVolume={(v) => handleUpdateSettings({ playbackVolume: v })}
           micRunning={micState.running}
           micPermission={micState.permission}
           micError={micState.errorMessage}
