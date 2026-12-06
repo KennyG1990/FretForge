@@ -1,0 +1,156 @@
+[
+  {
+    "id": "FF-01",
+    "priority": "P0",
+    "milestone": "M0",
+    "title": "[FF-01] Audio capture",
+    "body": "**Priority:** P0\n**Milestone:** M0\n**Requirement:** FF-01\n\n## Scope\nAudio capture, permissions, input selection, noise-floor calibration, clipping warnings, interruptions\n\n## Dependencies\nNone; coordinate with architecture and validation.\n\n## Acceptance\n- [ ] Real microphone works; no permission denial crash; silent/noisy input never auto-passes\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-02",
+    "priority": "P0",
+    "milestone": "M0",
+    "title": "[FF-02] Tuner",
+    "body": "**Priority:** P0\n**Milestone:** M0\n**Requirement:** FF-02\n\n## Scope\nTuner, standard EADGBE, cents, sharp/flat, reference A4\n\n## Dependencies\nFF-01\n\n## Acceptance\n- [ ] Each open string measured against reference; stable in-tune indicator; wrong string identified when unambiguous\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-03",
+    "priority": "P0",
+    "milestone": "M0",
+    "title": "[FF-03] Monophonic note and onset recognition",
+    "body": "**Priority:** P0\n**Milestone:** M0\n**Requirement:** FF-03\n\n## Scope\nMonophonic note and onset recognition; confidence, octave, release\n\n## Dependencies\nFF-01\n\n## Acceptance\n- [ ] Expected and wrong notes distinguished; ambiguous input marked unknown; latency measured end to end\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-04",
+    "priority": "P0",
+    "milestone": "M1",
+    "title": "[FF-04] Fretboard diagrams",
+    "body": "**Priority:** P0\n**Milestone:** M1\n**Requirement:** FF-04\n\n## Scope\nFretboard diagrams, string/fret labels, right/left-handed UI, tablature\n\n## Dependencies\nNone; coordinate with architecture and validation.\n\n## Acceptance\n- [ ] Open strings and frets rendered correctly; identical pitch at different fingerings not falsely distinguished by sound\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-05",
+    "priority": "P0",
+    "milestone": "M1",
+    "title": "[FF-05] Lesson runtime",
+    "body": "**Priority:** P0\n**Milestone:** M1\n**Requirement:** FF-05\n\n## Scope\nLesson runtime: explain, demonstrate, practice, assess, retry, unlock; pause/resume\n\n## Dependencies\nFF-03, FF-04\n\n## Acceptance\n- [ ] Offline learner completes a lesson only from genuine performance; interrupted progress restored\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-06",
+    "priority": "P0",
+    "milestone": "M1",
+    "title": "[FF-06] Original beginner curriculum",
+    "body": "**Priority:** P0\n**Milestone:** M1\n**Requirement:** FF-06\n\n## Scope\nOriginal beginner curriculum: posture, tuning, open strings, first frets, simple riffs\n\n## Dependencies\nFF-05\n\n## Acceptance\n- [ ] Coherent prerequisites, demonstrations, practice and mastery rules; all content rights recorded\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-07",
+    "priority": "P1",
+    "milestone": "M2",
+    "title": "[FF-07] Chord recognition",
+    "body": "**Priority:** P1\n**Milestone:** M2\n**Requirement:** FF-07\n\n## Scope\nChord recognition, expected-note matching, partial/incorrect chord feedback\n\n## Dependencies\nFF-03\n\n## Acceptance\n- [ ] Separate right, incomplete, wrong and uncertain chords; do not infer exact fingering from audio alone\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-08",
+    "priority": "P1",
+    "milestone": "M2",
+    "title": "[FF-08] Metronome",
+    "body": "**Priority:** P1\n**Milestone:** M2\n**Requirement:** FF-08\n\n## Scope\nMetronome, onset timing, rhythm scoring, chord transitions, strumming exercises\n\n## Dependencies\nFF-01, FF-03\n\n## Acceptance\n- [ ] Score known rhythm patterns against target; distinguish missed and early/late events; low-confidence direction unknown\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-09",
+    "priority": "P1",
+    "milestone": "M2",
+    "title": "[FF-09] Song practice",
+    "body": "**Priority:** P1\n**Milestone:** M2\n**Requirement:** FF-09\n\n## Scope\nSong practice, scrolling tabs, count-in, backing tracks, loops, tempo controls\n\n## Dependencies\nFF-05, FF-08\n\n## Acceptance\n- [ ] Timing and transport stay synchronized across pause, seek and tempo changes; no self-audio credit\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-10",
+    "priority": "P0",
+    "milestone": "M1",
+    "title": "[FF-10] Local profiles",
+    "body": "**Priority:** P0\n**Milestone:** M1\n**Requirement:** FF-10\n\n## Scope\nLocal profiles, skill mastery, session history, settings, accessible UI\n\n## Dependencies\nFF-05\n\n## Acceptance\n- [ ] Progress persists across relaunch; clear/reset/export data; large text, non-color-only feedback, permission fallback\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-11",
+    "priority": "P1",
+    "milestone": "M2",
+    "title": "[FF-11] Adaptive practice",
+    "body": "**Priority:** P1\n**Milestone:** M2\n**Requirement:** FF-11\n\n## Scope\nAdaptive practice, weak skills, spaced repetition, skill tree, achievements\n\n## Dependencies\nFF-10, FF-05\n\n## Acceptance\n- [ ] Explain why a drill is chosen; repeat missed skills; achievements backed by real session evidence\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-12",
+    "priority": "P1",
+    "milestone": "M2",
+    "title": "[FF-12] Lesson authoring",
+    "body": "**Priority:** P1\n**Milestone:** M2\n**Requirement:** FF-12\n\n## Scope\nLesson authoring, validated versioned content schema, import/export, preview\n\n## Dependencies\nFF-05\n\n## Acceptance\n- [ ] Invalid or incompatible lesson rejected with useful errors; original content reusable without code change\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-13",
+    "priority": "P2",
+    "milestone": "M3",
+    "title": "[FF-13] Optional AI tutor using scored performance and lesson context",
+    "body": "**Priority:** P2\n**Milestone:** M3\n**Requirement:** FF-13\n\n## Scope\nOptional AI tutor using scored performance and lesson context\n\n## Dependencies\nFF-11\n\n## Acceptance\n- [ ] Useful explanations with uncertainty; no unsupported claims about physical technique; works with AI disabled\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-14",
+    "priority": "P2",
+    "milestone": "M3",
+    "title": "[FF-14] Alternate tunings",
+    "body": "**Priority:** P2\n**Milestone:** M3\n**Requirement:** FF-14\n\n## Scope\nAlternate tunings, technique recognition, bends/slides/hammer-ons/pull-offs/vibrato/palm muting\n\n## Dependencies\nFF-03, FF-07\n\n## Acceptance\n- [ ] Per-technique accuracy measured on labeled recordings; unsupported features visibly disabled\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-15",
+    "priority": "P2",
+    "milestone": "M3",
+    "title": "[FF-15] User-owned song imports",
+    "body": "**Priority:** P2\n**Milestone:** M3\n**Requirement:** FF-15\n\n## Scope\nUser-owned song imports: MIDI/MusicXML/tab first, optional audio transcription\n\n## Dependencies\nFF-12, FF-09\n\n## Acceptance\n- [ ] Imported score editable; transcription marked uncertain; rights and formats documented; no unlicensed bundled music\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-16",
+    "priority": "P0",
+    "milestone": "M0",
+    "title": "[FF-16] Release engineering",
+    "body": "**Priority:** P0\n**Milestone:** M0\n**Requirement:** FF-16\n\n## Scope\nRelease engineering, fixture harness, privacy, accessibility, real device testing\n\n## Dependencies\nNone; coordinate with architecture and validation.\n\n## Acceptance\n- [ ] Offline core, no default raw-audio retention or upload; reproducible test report and device compatibility evidence\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-17",
+    "priority": "P2",
+    "milestone": "M3",
+    "title": "[FF-17] Cross-platform desktop",
+    "body": "**Priority:** P2\n**Milestone:** M3\n**Requirement:** FF-17\n\n## Scope\nCross-platform desktop, web and iOS; optional sync\n\n## Dependencies\nFF-01, FF-10\n\n## Acceptance\n- [ ] Portability proven by platform tests; explicit opt-in sync with export/delete and conflict handling\n- [ ] Add relevant regression tests and record evidence against docs/VALIDATION.md.\n- [ ] Update requirements/architecture and link implementation PR.\n\nPlanning only. See docs/REQUIREMENTS.md for full scope."
+  },
+  {
+    "id": "FF-18",
+    "priority": "P0",
+    "milestone": "M1",
+    "title": "[FF-18] Reference-based interface shell",
+    "body": "**Priority:** P0\n**Milestone:** M1\n\n## Scope\nImplement original design tokens, navigation, course map, lesson intro and orientation handling.\n\n## Dependencies\nFF-04, FF-05\n\n## Acceptance\n- [ ] All listed browsing screens reachable; responsive layouts, safe areas, reduced motion and accessible labels verified.\n- [ ] Link tests and implementation PR.\n\nSee docs/UI-REFERENCE.md. Planning only."
+  },
+  {
+    "id": "FF-19",
+    "priority": "P0",
+    "milestone": "M1",
+    "title": "[FF-19] Static fretboard lesson interaction",
+    "body": "**Priority:** P0\n**Milestone:** M1\n\n## Scope\nBuild string and chord diagram UI with numbered finger positions, open/mute indicators and evaluator feedback states.\n\n## Dependencies\nFF-04, FF-05; FF-07 for graded chords\n\n## Acceptance\n- [ ] Correct Em/C diagram fixtures; no false score on silence; left-handed diagram tests; explicit uncertain feedback.\n- [ ] Link tests and implementation PR.\n\nSee docs/UI-REFERENCE.md. Planning only."
+  },
+  {
+    "id": "FF-20",
+    "priority": "P1",
+    "milestone": "M2",
+    "title": "[FF-20] Timed tablature highway",
+    "body": "**Priority:** P1\n**Milestone:** M2\n\n## Scope\nImplement six-lane timeline, play line, tempo, pause, seek, loops and audio-clock synchronization.\n\n## Dependencies\nFF-03, FF-05, FF-08\n\n## Acceptance\n- [ ] Deterministic timestamp alignment, grouped simultaneous notes, seek/loop tests; no UI-derived scores.\n- [ ] Link tests and implementation PR.\n\nSee docs/UI-REFERENCE.md. Planning only."
+  },
+  {
+    "id": "FF-21",
+    "priority": "P1",
+    "milestone": "M2",
+    "title": "[FF-21] Song and chord browsing / ungraded play",
+    "body": "**Priority:** P1\n**Milestone:** M2\n\n## Scope\nImplement catalog, difficulty filters, favorites, chord reference and distinct ungraded practice flow.\n\n## Dependencies\nFF-04, FF-05\n\n## Acceptance\n- [ ] Original or licensed content only; ungraded mode never advances mastery; empty states and offline behavior tested.\n- [ ] Link tests and implementation PR.\n\nSee docs/UI-REFERENCE.md. Planning only."
+  },
+  {
+    "id": "FF-22",
+    "priority": "P0",
+    "milestone": "M1",
+    "title": "[FF-22] Reference audit and UI verification",
+    "body": "**Priority:** P0\n**Milestone:** M1\n\n## Scope\nWatch linked candidate videos, record timestamps and compare current store screenshots; test screen contracts and Android usability.\n\n## Dependencies\nFF-18, FF-19; FF-20 and FF-21 at M2\n\n## Acceptance\n- [ ] Dated evidence notes; no claims from unseen video; screen checklist and device screenshots; record differences from reference and original branding.\n- [ ] Link tests and implementation PR.\n\nSee docs/UI-REFERENCE.md. Planning only."
+  }
+]
