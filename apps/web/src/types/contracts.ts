@@ -191,6 +191,7 @@ export type TrackRole =
   | "chords"
   | "bass"
   | "vocals"
+  | "piano"
   | "other"
   | "midi";
 

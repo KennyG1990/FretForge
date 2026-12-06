@@ -362,18 +362,268 @@ def infer_basic_pitch(
     return raw_events
 
 
+MAJ_KEY_PROFILE = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88], dtype=np.float64)
+MIN_KEY_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17], dtype=np.float64)
+
+
+def detect_song_key(raw_notes: list[dict[str, Any]]) -> tuple[str | None, set[int]]:
+    """Krumhansl-Schmuckler 24-key detector weighting pitch classes by duration * confidence."""
+    pc = np.zeros(12, dtype=np.float64)
+    for n in raw_notes:
+        pc[int(n["midi"]) % 12] += max(0.05, float(n["dur_sec"])) * float(n["confidence"])
+    if float(pc.sum()) < 1e-6 or float(np.std(pc)) < 1e-9:
+        return None, set()
+
+    best_corr = -1e9
+    best_root = 0
+    best_is_min = False
+    for r in range(12):
+        for is_min, prof in ((False, MAJ_KEY_PROFILE), (True, MIN_KEY_PROFILE)):
+            rot = np.roll(prof, r)
+            corr = float(np.corrcoef(pc, rot)[0, 1])
+            if corr > best_corr:
+                best_corr = corr
+                best_root = r
+                best_is_min = is_min
+
+    intervals = (0, 2, 3, 5, 7, 8, 10) if best_is_min else (0, 2, 4, 5, 7, 9, 11)
+    scale_pcs = {(best_root + iv) % 12 for iv in intervals}
+    if best_is_min:
+        rel_maj = NOTE_NAMES[(best_root + 3) % 12]
+        label = f"{NOTE_NAMES[best_root]}m / {rel_maj}"
+    else:
+        rel_min = NOTE_NAMES[(best_root + 9) % 12]
+        label = f"{NOTE_NAMES[best_root]} / {rel_min}m"
+    return label, scale_pcs
+
+
+def merge_vibrato_retriggers(raw_notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merges rapid vibrato/sustain re-triggers of the same pitch within <= 80ms."""
+    if not raw_notes:
+        return []
+    by_midi: dict[int, list[dict[str, Any]]] = {}
+    for n in sorted(raw_notes, key=lambda x: x["start_sec"]):
+        by_midi.setdefault(int(n["midi"]), []).append(dict(n))
+
+    merged: list[dict[str, Any]] = []
+    for lst in by_midi.values():
+        cur = lst[0]
+        for nxt in lst[1:]:
+            prev_end = cur["start_sec"] + cur["dur_sec"]
+            if nxt["start_sec"] - prev_end <= 0.08 and nxt["confidence"] < 0.86:
+                cur["dur_sec"] = max(cur["dur_sec"], (nxt["start_sec"] + nxt["dur_sec"]) - cur["start_sec"])
+                cur["confidence"] = max(cur["confidence"], nxt["confidence"])
+            else:
+                merged.append(cur)
+                cur = nxt
+        merged.append(cur)
+
+    merged.sort(key=lambda x: (x["start_sec"], -x["confidence"]))
+    return merged
+
+
+def build_viterbi_lead_events(
+    raw_notes: list[dict[str, Any]],
+    scale_pcs: set[int],
+    bpm: float,
+    prefix: str,
+) -> list[dict[str, Any]]:
+    """Prunes distortion harmonics, runs Viterbi melodic continuity decoding, and quantizes to 1/8-beat (32nd) grid."""
+    merged = merge_vibrato_retriggers(raw_notes)
+    if scale_pcs:
+        # Prune brief, lower-confidence out-of-key distortion/cymbal glitches while keeping bends and strong notes
+        merged = [
+            n
+            for n in merged
+            if not ((int(n["midi"]) % 12) not in scale_pcs and float(n["confidence"]) < 0.78 and float(n["dur_sec"]) < 0.14)
+        ]
+    if not merged:
+        return []
+
+    slots: list[list[dict[str, Any]]] = []
+    for n in merged:
+        if slots and (n["start_sec"] - slots[-1][0]["start_sec"]) <= 0.045:
+            slots[-1].append(n)
+        else:
+            slots.append([n])
+
+    overtone_intervals = {12, 19, 24}
+    clean_slots: list[list[dict[str, Any]]] = []
+    for sl in slots:
+        kept = []
+        for cand in sl:
+            m = int(cand["midi"])
+            is_ghost = False
+            for low in sl:
+                low_m = int(low["midi"])
+                if low_m < m and (m - low_m) in overtone_intervals and low["confidence"] >= cand["confidence"] * 0.82:
+                    if not (60 <= m <= 79 and low_m <= 54 and cand["confidence"] >= 0.65):
+                        is_ghost = True
+                        break
+            if not is_ghost:
+                kept.append(cand)
+        if kept:
+            clean_slots.append(kept)
+
+    if not clean_slots:
+        return []
+
+    def emit_score(cand: dict[str, Any]) -> float:
+        m = int(cand["midi"])
+        sc = float(cand["confidence"])
+        if scale_pcs and (m % 12) in scale_pcs:
+            sc += 0.14
+        if 60 <= m <= 79:
+            sc += 0.14
+        elif m >= 82:
+            sc -= 0.22
+        elif m < 52:
+            sc -= 0.12
+        else:
+            sc += 0.04
+        sc += min(0.10, float(cand["dur_sec"]) * 0.14)
+        return sc
+
+    n_slots = len(clean_slots)
+    dp: list[list[float]] = [[-1e9] * len(sl) for sl in clean_slots]
+    back: list[list[int]] = [[0] * len(sl) for sl in clean_slots]
+    for j, cand in enumerate(clean_slots[0]):
+        dp[0][j] = emit_score(cand)
+
+    for i in range(1, n_slots):
+        dt = max(0.04, clean_slots[i][0]["start_sec"] - clean_slots[i - 1][0]["start_sec"])
+        jump_w = 0.028 if dt < 0.35 else (0.012 if dt < 0.9 else 0.003)
+        for j, cur in enumerate(clean_slots[i]):
+            em = emit_score(cur)
+            best_v = -1e9
+            best_k = 0
+            cur_m = int(cur["midi"])
+            for k, prev in enumerate(clean_slots[i - 1]):
+                diff = abs(cur_m - int(prev["midi"]))
+                pen = jump_w * max(0, diff - 4)
+                if diff >= 12 and dt < 0.25:
+                    pen += 0.20
+                val = dp[i - 1][k] + em - pen
+                if val > best_v:
+                    best_v = val
+                    best_k = k
+            dp[i][j] = best_v
+            back[i][j] = best_k
+
+    idx = max(range(len(dp[-1])), key=lambda j: dp[-1][j])
+    chosen: list[dict[str, Any]] = [{}] * n_slots
+    for i in range(n_slots - 1, -1, -1):
+        chosen[i] = clean_slots[i][idx]
+        if i > 0:
+            idx = back[i][idx]
+
+    beat_sec = 60.0 / max(40.0, bpm)
+    lead_items: list[dict[str, Any]] = []
+    for c in chosen:
+        sb = round((c["start_sec"] / beat_sec) * 8.0) / 8.0
+        db = max(0.125, min(8.0, round((c["dur_sec"] / beat_sec) * 8.0) / 8.0))
+        midi = fold_to_range(c["midi"], 40, 84)
+        conf = round(float(c["confidence"]), 2)
+        item = {
+            "startBeat": float(max(0.0, sb)),
+            "durationBeats": float(db),
+            "midi": midi,
+            "confidence": conf,
+        }
+        if lead_items and abs(sb - lead_items[-1]["startBeat"]) < 0.05:
+            prev_it = lead_items[-1]
+            cur_rank = (1 if (scale_pcs and (midi % 12) in scale_pcs) else 0, conf)
+            prev_rank = (1 if (scale_pcs and (prev_it["midi"] % 12) in scale_pcs) else 0, prev_it["confidence"])
+            if cur_rank > prev_rank:
+                lead_items[-1] = item
+            continue
+        lead_items.append(item)
+
+    positions = optimize_fingering([it["midi"] for it in lead_items])
+    out: list[dict[str, Any]] = []
+    for i, (it, (s_idx, fret)) in enumerate(zip(lead_items, positions)):
+        conf = it["confidence"]
+        out.append(
+            {
+                "id": f"{prefix}-{i + 1}",
+                "label": midi_to_note_name(it["midi"]),
+                "kind": "note",
+                "midiPitches": [it["midi"]],
+                "stringIndex": s_idx,
+                "fret": fret,
+                "startBeat": it["startBeat"],
+                "durationBeats": it["durationBeats"],
+                "pitchToleranceCents": 50,
+                "timingWindowMs": 260,
+                "confidence": conf,
+                "uncertain": conf < 0.72,
+            }
+        )
+    return out
+
+
+def extract_hpf_lead_solo(
+    bp_sess: ort.InferenceSession,
+    guitar_st: np.ndarray,
+    other_st: np.ndarray,
+    sr: int,
+    bpm: float,
+    scale_pcs: set[int],
+    passes: int,
+) -> list[dict[str, Any]]:
+    """Extracts upper-register Lead Guitar / Solo via 245Hz HPF Mid (guitar + 0.85*other) + Viterbi path."""
+    other_mono = np.mean(other_st, axis=0)
+    o_rms = float(np.sqrt(np.mean(other_mono * other_mono)))
+    comb_st = guitar_st + (0.85 * other_st if o_rms > 0.010 else 0.0)
+    mid = 0.5 * (comb_st[0] + comb_st[1])
+    if len(mid) <= 32 or float(np.sqrt(np.mean(mid * mid))) < 0.004:
+        return []
+
+    sos = signal.butter(4, 245.0, btype="highpass", fs=sr, output="sos")
+    mid_hp = signal.sosfiltfilt(sos, mid).astype(np.float32)
+
+    raw = infer_basic_pitch(
+        bp_sess,
+        mid_hp,
+        sr,
+        min_midi=55,
+        max_midi=84,
+        onset_thresh=0.28 if passes >= 3 else 0.30,
+        frame_thresh=0.18 if passes >= 3 else 0.20,
+        strong_onset_thresh=0.45,
+        strong_frame_thresh=0.18,
+        legato_thresh=0.46,
+        min_dur_sec=0.065,
+        local_chunk_norm=True,
+    )
+
+    win_len = max(1, int(0.18 * sr))
+    filtered = []
+    for n in raw:
+        i0 = max(0, int(n["start_sec"] * sr))
+        i1 = min(len(mid), i0 + win_len)
+        if i1 > i0 and float(np.sqrt(np.mean(mid[i0:i1] ** 2))) >= 0.015:
+            filtered.append(n)
+
+    return build_viterbi_lead_events(filtered, scale_pcs, bpm, "ai-glead")
+
+
 def raw_notes_to_track_events(
     raw_notes: list[dict[str, Any]], bpm: float, prefix: str, mode: str
 ) -> list[dict[str, Any]]:
-    if not raw_notes:
+    merged = merge_vibrato_retriggers(raw_notes)
+    if not merged:
         return []
+    if mode == "lead":
+        return build_viterbi_lead_events(merged, set(), bpm, prefix)
+
     beat_sec = 60.0 / max(40.0, bpm)
 
-    # Quantize on 1/16 beat grid
+    # Quantize on 1/8-beat (32nd-note) grid so fast shred & arpeggios do not collapse
     quantized: list[dict[str, Any]] = []
-    for n in raw_notes:
-        sb = round((n["start_sec"] / beat_sec) * 4.0) / 4.0
-        db = max(0.25, min(8.0, round((n["dur_sec"] / beat_sec) * 4.0) / 4.0))
+    for n in merged:
+        sb = round((n["start_sec"] / beat_sec) * 8.0) / 8.0
+        db = max(0.125, min(8.0, round((n["dur_sec"] / beat_sec) * 8.0) / 8.0))
         quantized.append(
             {
                 "startBeat": float(max(0.0, sb)),
@@ -384,46 +634,10 @@ def raw_notes_to_track_events(
         )
     quantized.sort(key=lambda x: (x["startBeat"], -x["midi"]))
 
-    if mode == "lead":
-        # Pick the prominent melodic/solo voice per rhythmic step
-        groups: list[list[dict[str, Any]]] = []
-        for item in quantized:
-            if groups and abs(item["startBeat"] - groups[-1][0]["startBeat"]) <= 0.15:
-                groups[-1].append(item)
-            else:
-                groups.append([item])
-
-        lead_items = []
-        for grp in groups:
-            best = max(grp, key=lambda x: (x["midi"] >= 55, x["midi"] * 0.015 + x["confidence"]))
-            lead_items.append(best)
-
-        positions = optimize_fingering([it["midi"] for it in lead_items])
-        out = []
-        for i, (it, (s_idx, fret)) in enumerate(zip(lead_items, positions)):
-            conf = it["confidence"]
-            out.append(
-                {
-                    "id": f"{prefix}-{i + 1}",
-                    "label": midi_to_note_name(it["midi"]),
-                    "kind": "note",
-                    "midiPitches": [it["midi"]],
-                    "stringIndex": s_idx,
-                    "fret": fret,
-                    "startBeat": it["startBeat"],
-                    "durationBeats": it["durationBeats"],
-                    "pitchToleranceCents": 50,
-                    "timingWindowMs": 260,
-                    "confidence": conf,
-                    "uncertain": conf < 0.72,
-                }
-            )
-        return out
-
-    # Polyphonic grouping (notes + multi-note chords)
+    # Polyphonic grouping (notes + multi-note chords within ~1/16 beat)
     groups: list[list[dict[str, Any]]] = []
     for item in quantized:
-        if groups and abs(item["startBeat"] - groups[-1][0]["startBeat"]) <= 0.12:
+        if groups and abs(item["startBeat"] - groups[-1][0]["startBeat"]) <= 0.0625:
             if not any(x["midi"] == item["midi"] for x in groups[-1]):
                 groups[-1].append(item)
         else:
@@ -602,12 +816,11 @@ def recover_gap_notes(
     bp_sess: ort.InferenceSession,
     guitar_mono: np.ndarray,
     other_mono: np.ndarray,
-    piano_mono: np.ndarray,
     sr: int,
     existing_notes: list[dict[str, Any]],
     passes: int,
 ) -> tuple[list[dict[str, Any]], float]:
-    """Scans uncovered time gaps >= 0.45s and recovers missed notes from guitar / guitar+other / piano."""
+    """Scans uncovered time gaps >= 0.45s and recovers missed guitar/lead notes from guitar & guitar+other (never piano)."""
     n_samples = len(guitar_mono)
     dur = n_samples / float(sr)
     if n_samples == 0 or dur < 0.25:
@@ -644,8 +857,7 @@ def recover_gap_notes(
 
         g_rms = float(np.sqrt(np.mean(guitar_mono[s0:s1] ** 2)))
         o_rms = float(np.sqrt(np.mean(other_mono[s0:s1] ** 2))) if len(other_mono) >= s1 else 0.0
-        p_rms = float(np.sqrt(np.mean(piano_mono[s0:s1] ** 2))) if len(piano_mono) >= s1 else 0.0
-        if max(g_rms, o_rms, p_rms) < 0.014:
+        if max(g_rms, o_rms) < 0.014:
             continue
 
         pad0 = max(0, int((t0 - 0.35) * sr))
@@ -653,10 +865,11 @@ def recover_gap_notes(
         slice_t0 = pad0 / float(sr)
         gap_notes: list[dict[str, Any]] = []
 
-        def run_slice(src_arr: np.ndarray, conf_cap: float) -> list[dict[str, Any]]:
-            found = infer_basic_pitch(
+        # Priority 1: isolated guitar stem at higher sensitivity + local chunk norm
+        if g_rms >= 0.014:
+            found_g = infer_basic_pitch(
                 bp_sess,
-                src_arr[pad0:pad1],
+                guitar_mono[pad0:pad1],
                 sr,
                 min_midi=40,
                 max_midi=88,
@@ -668,28 +881,21 @@ def recover_gap_notes(
                 min_dur_sec=0.055,
                 local_chunk_norm=True,
             )
-            kept = []
-            for ev in found:
+            for ev in found_g:
                 abs_t = slice_t0 + ev["start_sec"]
                 if t0 <= abs_t <= t1:
-                    kept.append(
+                    gap_notes.append(
                         {
                             "start_sec": abs_t,
                             "dur_sec": ev["dur_sec"],
                             "midi": ev["midi"],
-                            "confidence": min(conf_cap, ev["confidence"]),
+                            "confidence": min(0.88, ev["confidence"]),
                         }
                     )
-            return kept
-
-        # Priority 1: isolated guitar stem at higher sensitivity + local chunk norm
-        if g_rms >= 0.014:
-            gap_notes.extend(run_slice(guitar_mono, 0.88))
 
         # Priority 2: guitar + other combined when distorted/lead guitar bled into 'other'
         if o_rms >= 0.014 and (o_rms >= g_rms * 0.65 or len(gap_notes) == 0):
             combo = guitar_mono[pad0:pad1] + other_mono[pad0:pad1]
-            # Normalize index into local slice helper
             found_o = infer_basic_pitch(
                 bp_sess,
                 combo,
@@ -716,10 +922,6 @@ def recover_gap_notes(
                                 "confidence": min(0.70, ev["confidence"]),
                             }
                         )
-
-        # Priority 3: clean acoustic/intro guitar leaked purely into 'piano'
-        if len(gap_notes) == 0 and g_rms < 0.008 and o_rms < 0.008 and p_rms >= 0.015:
-            gap_notes.extend(run_slice(piano_mono, 0.70))
 
         recovered.extend(gap_notes)
 
@@ -765,6 +967,7 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
             "jobId": "",
             "title": title,
             "bpm": 90,
+            "detectedKey": None,
             "durationSec": round(duration_sec, 2),
             "passes": passes,
             "recoveredGapNotes": 0,
@@ -797,6 +1000,7 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
 
     guitar_st = stems_np.get("guitar", np.zeros_like(stereo))
     other_st = stems_np.get("other", np.zeros_like(stereo))
+    piano_st = stems_np.get("piano", np.zeros_like(stereo))
     backing_no_guitar = stereo - guitar_st
     stem_urls: dict[str, str] = {}
     to_save = {
@@ -807,8 +1011,12 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
         "vocals": stems_np.get("vocals", np.zeros_like(stereo)),
     }
     other_mono = np.mean(other_st, axis=0)
+    piano_mono = np.mean(piano_st, axis=0)
     if float(np.sqrt(np.mean(other_mono * other_mono))) > 0.012:
         to_save["guitar_plus_other"] = guitar_st + other_st
+    piano_rms = float(np.sqrt(np.mean(piano_mono * piano_mono)))
+    if piano_rms >= 0.015:
+        to_save["piano"] = piano_st
     for s_key, arr in to_save.items():
         p = job_dir / f"{s_key}.wav"
         sf.write(str(p), np.clip(arr.T, -0.99, 0.99), sr, subtype="PCM_16")
@@ -818,7 +1026,6 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
     bpm = estimate_bpm_from_mono(drums_mono if float(np.sqrt(np.mean(drums_mono * drums_mono))) > 0.005 else mono_full, sr)
 
     guitar_mono = np.mean(guitar_st, axis=0)
-    piano_mono = np.mean(stems_np.get("piano", np.zeros_like(stereo)), axis=0)
     bass_mono = np.mean(stems_np.get("bass", np.zeros_like(stereo)), axis=0)
     vocals_mono = np.mean(stems_np.get("vocals", np.zeros_like(stereo)), axis=0)
 
@@ -828,19 +1035,41 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
         bp_sess, guitar_mono, sr, min_midi=40, max_midi=88, local_chunk_norm=(passes >= 2)
     )
     recovered, coverage_pct = recover_gap_notes(
-        bp_sess, guitar_mono, other_mono, piano_mono, sr, base_guitar, passes
+        bp_sess, guitar_mono, other_mono, sr, base_guitar, passes
     )
     raw_guitar = sorted([*base_guitar, *recovered], key=lambda e: (e["start_sec"], -e["confidence"]))
-    guitar_lead_ev = raw_notes_to_track_events(raw_guitar, bpm, "ai-glead", "lead")
+    detected_key, scale_pcs = detect_song_key(raw_guitar)
+
+    guitar_lead_ev = extract_hpf_lead_solo(bp_sess, guitar_st, other_st, sr, bpm, scale_pcs, passes)
+    if len(guitar_lead_ev) < 3 and len(raw_guitar) >= 3:
+        guitar_lead_ev = build_viterbi_lead_events(raw_guitar, scale_pcs, bpm, "ai-glead")
     guitar_poly_ev = raw_notes_to_track_events(raw_guitar, bpm, "ai-gpoly", "poly")
 
+    # Song-level fallback ONLY when Demucs routed an entire clean/acoustic guitar track into 'piano' with zero guitar elsewhere
+    piano_guitar_fallback = False
+    if len(guitar_lead_ev) == 0 and len(guitar_poly_ev) == 0 and piano_rms >= 0.015:
+        raw_guitar = infer_basic_pitch(bp_sess, piano_mono, sr, min_midi=40, max_midi=88, local_chunk_norm=True)
+        detected_key, scale_pcs = detect_song_key(raw_guitar)
+        guitar_lead_ev = extract_hpf_lead_solo(
+            bp_sess, piano_st, np.zeros_like(piano_st), sr, bpm, scale_pcs, passes
+        )
+        if len(guitar_lead_ev) < 3 and len(raw_guitar) >= 3:
+            guitar_lead_ev = build_viterbi_lead_events(raw_guitar, scale_pcs, bpm, "ai-glead")
+        guitar_poly_ev = raw_notes_to_track_events(raw_guitar, bpm, "ai-gpoly", "poly")
+        piano_guitar_fallback = len(guitar_lead_ev) > 0 or len(guitar_poly_ev) > 0
+
     if guitar_lead_ev:
+        lead_stem_key = (
+            "piano"
+            if piano_guitar_fallback and "piano" in stem_urls
+            else ("guitar_plus_other" if "guitar_plus_other" in stem_urls else "guitar")
+        )
         tracks.append(
             {
                 "id": "lead",
                 "name": f"Guitar Lead / Solo ({len(guitar_lead_ev)})",
                 "role": "lead",
-                "stemKey": "guitar",
+                "stemKey": lead_stem_key,
                 "uncertainCount": sum(1 for e in guitar_lead_ev if e["uncertain"]),
                 "events": guitar_lead_ev,
             }
@@ -851,7 +1080,7 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
                 "id": "poly_guitar",
                 "name": f"Guitar Full (Polyphonic · {len(guitar_poly_ev)})",
                 "role": "poly_guitar",
-                "stemKey": "guitar",
+                "stemKey": "piano" if piano_guitar_fallback and "piano" in stem_urls else "guitar",
                 "uncertainCount": sum(1 for e in guitar_poly_ev if e["uncertain"]),
                 "events": guitar_poly_ev,
             }
@@ -899,11 +1128,27 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
             }
         )
 
+    if piano_rms >= 0.015:
+        raw_piano = infer_basic_pitch(bp_sess, piano_mono, sr, min_midi=36, max_midi=88, local_chunk_norm=True)
+        piano_ev = raw_notes_to_track_events(raw_piano, bpm, "ai-piano", "poly")
+        if piano_ev:
+            tracks.append(
+                {
+                    "id": "piano",
+                    "name": f"Piano / Keys ({len(piano_ev)})",
+                    "role": "piano",
+                    "stemKey": "piano",
+                    "uncertainCount": sum(1 for e in piano_ev if e["uncertain"]),
+                    "events": piano_ev,
+                }
+            )
+
     elapsed = round(time.time() - t_start, 2)
     return {
         "jobId": job_id,
         "title": title,
         "bpm": int(round(bpm)),
+        "detectedKey": detected_key,
         "durationSec": round(duration_sec, 2),
         "elapsedSec": elapsed,
         "passes": passes,
@@ -1034,6 +1279,7 @@ def run_self_test() -> int:
     summary = {
         "device": ENGINE.device,
         "passes": res_fb["passes"],
+        "detectedKey": res_fb["detectedKey"],
         "recoveredGapNotes": res_fb["recoveredGapNotes"],
         "guitarCoveragePct": res_fb["guitarCoveragePct"],
         "full_band_bpm": res_fb["bpm"],
@@ -1044,7 +1290,7 @@ def run_self_test() -> int:
         "silence_tracks": len(res_sil["tracks"]),
     }
     print(json.dumps(summary, indent=2))
-    return 0 if (matched >= 5 and len(res_fb["tracks"]) >= 2 and len(res_sil["tracks"]) == 0) else 1
+    return 0 if (matched >= 6 and len(res_fb["tracks"]) >= 2 and len(res_sil["tracks"]) == 0) else 1
 
 
 def main() -> int:

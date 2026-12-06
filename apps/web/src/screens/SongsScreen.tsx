@@ -11,6 +11,7 @@ const STEM_LABELS: Record<string, string> = {
   guitar: "Isolated Guitar Stem",
   guitar_plus_other: "Guitar + Lead Residual (Guitar + Other)",
   backing_no_guitar: "Backing Track (Guitar Muted)",
+  piano: "Isolated Piano / Keys Stem",
   bass: "Isolated Bass Stem",
   vocals: "Isolated Vocals Stem",
 };

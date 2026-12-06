@@ -321,8 +321,23 @@ export function TabHighway({
     onVolumeChange?.(clamped / 100);
   };
 
+  const isDenseShred = useMemo(() => {
+    if (events.length < 6) return false;
+    let fastCount = 0;
+    let totalDeltas = 0;
+    for (let i = 1; i < events.length; i++) {
+      const dt = events[i].startBeat - events[i - 1].startBeat;
+      if (dt > 0) {
+        totalDeltas += 1;
+        if (dt <= 0.25) fastCount += 1;
+      }
+    }
+    return fastCount >= 4 && totalDeltas > 0 && fastCount / totalDeltas >= 0.2;
+  }, [events]);
+
   const playLineX = 160;
-  const pxPerBeat = 96;
+  const pxPerBeat = isDenseShred ? 132 : 96;
+  const pillW = isDenseShred ? 28 : 34;
 
   // Group chord/simultaneous labels by startBeat for caption pills
   const chordCaptions = useMemo(() => {
@@ -557,9 +572,9 @@ export function TabHighway({
                   {showPill && (
                     <>
                       <rect
-                        x={x - 17}
+                        x={x - pillW / 2}
                         y={y - 14}
-                        width={34}
+                        width={pillW}
                         height={28}
                         rx={7}
                         fill={fill}
@@ -571,7 +586,7 @@ export function TabHighway({
                         x={x}
                         y={y + 5}
                         fill="#111827"
-                        fontSize={15}
+                        fontSize={isDenseShred ? 13 : 15}
                         fontWeight={800}
                         textAnchor="middle"
                       >

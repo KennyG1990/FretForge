@@ -11,14 +11,15 @@ from typing import Any
 
 OWNER = "KennyG1990"
 REPO = f"{OWNER}/FretForge"
-MARKER = "<!-- fretforge-sync-c45ccbc -->"
+MARKER = "<!-- fretforge-sync-unit7 -->"
 
 COMMIT_REFS = (
     "Commits on `main`: `30b0f0d` (North Star & workflow docs), "
     "`21fdc22` (pure-Rust DSP & WAV benchmark), `8190860` (offline React/WASM app & E2E), "
     "`853456b` (0-100% volume/speed sliders, Treble Clef 8vb notation, MusicXML export, NotationTrainer), "
     "`53fdde6` (multi-track HPSS WASM + Local AI 6-stem Demucs/BasicPitch `:4174` + IndexedDB stem persistence), "
-    "`c45ccbc` (multi-pass Demucs shifts, per-section guitar/other/piano gap recovery, sustain tails, and segmented `docs/specs/`). "
+    "`c45ccbc` (multi-pass Demucs shifts, per-section guitar/other/piano gap recovery, sustain tails, and segmented `docs/specs/`), "
+    "`e13d5c8` (README/sync GitHub docs alignment), plus Unit 7 (245 Hz HPF Mid solo isolation, Viterbi key prior, 1/8-beat shred grid, separate Piano track). "
     "See `docs/NORTH-STAR.md`, `docs/specs/INDEX.md`, `evidence/m0-dsp-benchmark.json`, and `evidence/e2e-browser-report.json`."
 )
 
@@ -140,11 +141,11 @@ PARTIAL_OPEN_COMMENTS: dict[int, str] = {
         + COMMIT_REFS
     ),
     15: (
-        "**Status: PARTIAL (Pulled forward from M3) — Multi-Track & Multi-Pass Audio-to-Tab, Local AI 6-Stem (`:4174`), Score Importers & Sustain Highway VERIFIED; physical guitar/ear check remains**\n\n"
+        "**Status: PARTIAL (Pulled forward from M3) — Multi-Track & Multi-Pass Audio-to-Tab, 245 Hz HPF Solo Isolation, Key Prior, Viterbi Path & Separate Piano Track VERIFIED; physical guitar/ear check remains**\n\n"
         "- **Verified:** Rust WASM HPSS multi-track extractor (`Lead Guitar / Solo`, `Rhythm Chords`, `Bass Line`, `8/8` riff + `6/8` full-band solo + `0` silence/noise), "
-        "Local AI 6-Stem Studio (`htdemucs_6s` + Spotify `Basic Pitch` ONNX + configurable `Accuracy Passes 1/2/3/5` + per-section `guitar`/`guitar+other`/`piano` gap recovery, `100.0%` coverage on `.tmp_stems/6bd6d5732c83` excerpts), "
-        "IndexedDB stem persistence (`audioBlobStore.ts`), ASCII Tab / Standard MIDI / MusicXML import & export (`importers.test.ts` 7/7, `notation.test.ts` 6/6), "
-        "and Chrome E2E Audits 6-11 (`12/12` passed, `evidence/screenshots/07, 08, 11, 12`). See `docs/specs/unit-06-multipass-gap-recovery.md`.\n"
+        "Local AI 6-Stem Studio (`htdemucs_6s` shift-equivariance + `Basic Pitch` ONNX + `Accuracy Passes 1/2/3/5` + `245 Hz` HPF Mid `guitar + 0.85*other` solo isolation + Krumhansl-Schmuckler key prior + Viterbi continuity + `1/8`-beat shred grid + separate `Piano / Keys` track: `8/8` fixture solo matched, `97.6%–100.0%` in-key across uploaded rock solos `Solo 1..3b`), "
+        "IndexedDB stem persistence (`audioBlobStore.ts`), ASCII Tab / Standard MIDI / MusicXML import & export (`importers.test.ts` 7/7, `notation.test.ts` 6/6), adaptive `TabHighway` density, "
+        "and Chrome E2E Audits 6-11 (`12/12` passed, `evidence/screenshots/07, 08, 11, 12`). See `docs/specs/unit-06-multipass-gap-recovery.md` & `docs/specs/unit-07-solo-isolation-viterbi-key.md`.\n"
         "- **Honest boundaries:** Spotify DRM ripping and bundled YouTube downloading (`yt-dlp`) are intentionally excluded per ToS/DRM (optional YouTube reference links supported).\n"
         "- **Remaining gate:** Live human audition with physical guitar + speakers.\n\n"
         + COMMIT_REFS
@@ -166,8 +167,8 @@ PARTIAL_OPEN_COMMENTS: dict[int, str] = {
 }
 
 OPS_01_COMMENT = (
-    "**Status update from `main` @ `c45ccbc`:**\n\n"
-    "- Segmented GitHub documentation live under `docs/specs/INDEX.md` and `docs/specs/unit-06-multipass-gap-recovery.md` alongside `docs/NORTH-STAR.md`, `README.md`, `PROJECT-ADAPTER.md`, `CAPABILITY-MAP.md`, and `docs/WORK-LOG.md`.\n"
+    "**Status update from `main` (Units 1–7):**\n\n"
+    "- Segmented GitHub documentation live under `docs/specs/INDEX.md`, `docs/specs/unit-06-multipass-gap-recovery.md`, and `docs/specs/unit-07-solo-isolation-viterbi-key.md` alongside `docs/NORTH-STAR.md`, `README.md`, `PROJECT-ADAPTER.md`, `CAPABILITY-MAP.md`, and `docs/WORK-LOG.md`.\n"
     "- Monolithic `BACKLOG.md` and `SESSION-HANDOFF.md` frozen; all active task specs live segmented in GitHub under `docs/specs/`.\n"
     "- Issue tracker synced via `scripts/sync_github_tracker.py` after `gh auth login`; see `bootstrap.py` for private Projects v2 linkage.\n\n"
     + COMMIT_REFS
