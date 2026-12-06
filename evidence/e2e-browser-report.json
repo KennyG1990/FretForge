@@ -1,6 +1,6 @@
 {
   "suite": "fretforge-browser-e2e",
-  "base_url": "http://127.0.0.1:4173",
+  "base_url": "http://127.0.0.1:4179",
   "audits": {
     "live_wasm_tuner_e2": {
       "passed": true,
@@ -52,6 +52,21 @@
       "passed": true,
       "guide_button": "\u266a Guide Sound: On"
     },
+    "songs_volume_speed_notation": {
+      "passed": true,
+      "speed_zero": "0% Paused",
+      "speed_65": "65%",
+      "volume_40": "40%",
+      "both_visible": true,
+      "notation_only_ok": true,
+      "xml_btn_visible": true
+    },
+    "learn_musical_notation_trainer": {
+      "passed": true,
+      "l07_staff_and_fret": true,
+      "explore_visible": true,
+      "drill_feedback": "\u2713 Correct! E2 (E string, fret 0) \u2014 Space below 3rd ledger line (Open low E string)."
+    },
     "offline_zero_errors": {
       "passed": true,
       "external_count": 0,
@@ -67,7 +82,9 @@
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\04-tab-highway-landscape.png",
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\05-learn-portrait-mobile.png",
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\07-import-audio-to-tab.png",
-    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\08-import-ascii-tab-editor.png"
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\08-import-ascii-tab-editor.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\09-songs-notation-controls.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\10-notation-trainer.png"
   ],
   "external_requests": [],
   "console_errors": [],

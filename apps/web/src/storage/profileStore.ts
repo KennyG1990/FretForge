@@ -13,6 +13,7 @@ export function createDefaultProfile(): ProfileState {
       experience: "brand_new",
       a4Hz: 440,
       noiseFloorDb: -58,
+      playbackVolume: 0.75,
       textScale: 1,
       highContrast: false,
       reducedMotion: false,
@@ -42,6 +43,11 @@ export function loadProfileState(): ProfileState {
       settings: {
         ...base.settings,
         ...(parsed.settings ?? {}),
+        playbackVolume:
+          typeof parsed.settings?.playbackVolume === "number" &&
+          Number.isFinite(parsed.settings.playbackVolume)
+            ? Math.max(0, Math.min(1, parsed.settings.playbackVolume))
+            : base.settings.playbackVolume,
       },
       completedLessonIds: Array.isArray(parsed.completedLessonIds) ? parsed.completedLessonIds : [],
       mastery: parsed.mastery && typeof parsed.mastery === "object" ? parsed.mastery : {},
@@ -90,7 +96,15 @@ export function importProfileJson(raw: string): { ok: true; state: ProfileState 
       ...base,
       ...parsed,
       schemaVersion: 1,
-      settings: { ...base.settings, ...parsed.settings },
+      settings: {
+        ...base.settings,
+        ...parsed.settings,
+        playbackVolume:
+          typeof parsed.settings.playbackVolume === "number" &&
+          Number.isFinite(parsed.settings.playbackVolume)
+            ? Math.max(0, Math.min(1, parsed.settings.playbackVolume))
+            : base.settings.playbackVolume,
+      },
       completedLessonIds: Array.isArray(parsed.completedLessonIds) ? parsed.completedLessonIds : [],
       mastery: parsed.mastery ?? {},
       history: Array.isArray(parsed.history) ? parsed.history : [],

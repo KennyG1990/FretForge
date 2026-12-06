@@ -119,6 +119,29 @@ export function SettingsScreen({
               <option value="electric">Electric Guitar</option>
             </select>
           </div>
+
+          <div className="ff-tile">
+            <label htmlFor="set-volume">
+              Playback Volume ({Math.round((settings.playbackVolume ?? 0.75) * 100)}%)
+            </label>
+            <input
+              id="set-volume"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={Math.round((settings.playbackVolume ?? 0.75) * 100)}
+              onChange={(e) =>
+                onUpdateSettings({
+                  playbackVolume: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
+                })
+              }
+              data-testid="settings-volume-slider"
+            />
+            <small className="ff-muted">
+              Controls Guide Sound, Demo playback, Notation Trainer, and Song Audio (0% mutes completely).
+            </small>
+          </div>
         </div>
       </div>
 

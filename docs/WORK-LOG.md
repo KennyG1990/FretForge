@@ -41,3 +41,16 @@ Append dated updates after each meaningful work session. Record completed action
 - Attempted GitHub issue sync via `github-mcp-server` (`add_issue_comment` on `#4,#6,#10,#11,#12`) -> `[REPRODUCED] Authentication Failed: Requires authentication` (public reads worked; write token missing/invalid; local `gh` keyring token also expired).
 - Added dry-run-verified `scripts/sync_github_tracker.py` alongside `bootstrap.py` so Ken can create/link Projects v2 and sync issues `#1`–`#23` idempotently in one command after `gh auth login`.
 - **Next:** Ken launches `launch_fretforge.bat`, runs the Morning Test Script including his own Suno `.mp3` song in the **Import** tab, and runs `gh auth login -h github.com && gh auth refresh -s project && python bootstrap.py && python scripts/sync_github_tracker.py --close-ops01`.
+
+## 2026-12-06 — Unit 4 (Audible Volume Slider, 0–100% Speed Slider, Treble-Clef 8vb Notation, MusicXML Export & Notation Trainer)
+- User requested: hear notes play in real time with a dedicated volume control, continuous `0–100%` speed slider, conversion to standard musical notation, and interactive musical notation learning inside the app.
+- Implemented Unit 4 across `apps/web`:
+  - Shared `playbackVolume` (`0–100%`) persistence + global WebAudio synth gain scaling (`guitarSynth.ts`, `SettingsScreen.tsx`, `TabHighway.tsx`, `NotationTrainer.tsx`, `LessonScreen.tsx`, `SongsScreen.tsx`, `ImportStudioScreen.tsx`), cleanly silencing at `0%` without triggering `pushPlaybackGate`.
+  - Pure-TS Treble Clef `8vb` guitar notation mapper + MusicXML 3.1 exporter (`apps/web/src/music/notation.ts`) and custom vector SVG staff renderer (`apps/web/src/components/StaffNotation.tsx`) supporting scrolling `highway` mode and `static` mode with click-to-hear.
+  - Replaced `TabHighway.tsx` discrete tempo dropdown with continuous `0–100%` Speed slider (`0% Paused` freeze), `0–100%` Volume slider (`Guide Sound` + live `Song Audio` gain), `Tab | Notation | Tab + Notation` switcher, click-to-hear on events, and `Export MusicXML`.
+  - Added 3 original notation lessons (`L07`–`L09` in `curriculum.ts`, `LearnScreen.tsx` Track 2 section + shortcut, `LessonScreen.tsx` static staff + sight-read hint toggle) and `NotationTrainer.tsx` (`Tools -> Notation Trainer` Explore Staff ↔ Fretboard & live-mic Sight-Reading Drill).
+- Verification results (re-run after final CSS refinement on isolated E2E port `4179`, leaving Ken's `4173` server untouched):
+  - `npm run typecheck` (`0` errors), `npm test` (`3 test files, 18/18 passed`), `npm run build` (`422.70 kB` JS bundle, `7.08 kB` CSS).
+  - `python scripts/e2e_verify.py` -> `all_passed: true` (`11/11` audits including `songs_volume_speed_notation` & `learn_musical_notation_trainer`, `0` external requests, `0` console/page errors; `evidence/e2e-browser-report.json`); visually inspected `04, 05, 09, 10` confirming clean single-row `844x390` landscape layout.
+- Pushed Unit 4 commit cleanly to `origin/main`.
+- **Next:** Hard-refresh `http://127.0.0.1:4173` (`Ctrl+F5`) to pick up the updated `apps/web/dist` bundle, test Songs/Notation/Trainer & Suno `.mp3` upload, and run the 1-line `gh auth login` + `bootstrap.py` + `sync_github_tracker.py --close-ops01` command.

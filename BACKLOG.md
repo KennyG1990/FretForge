@@ -181,3 +181,62 @@ AAR (Unit 3)
 - Improve tools: Pre-flight write auth on `github-mcp-server` / `gh auth status` before scheduling remote issue updates, and fall back to a `--dry-run`-verified CLI sync script (`scripts/sync_github_tracker.py`) when blocked.
 - Highest-risk evidenced weakness: Pure-DSP `L-R` stereo sides + YIN/chroma separation on dense full-band commercial/Suno mixes can leave `?` uncertain events where drums/vocals overlap guitar frequencies -> Bounded experiment: Ken tests an actual Suno `.mp3` via `Import` (`Hybrid` / `Chords Only` + `Stereo Sides (L-R)`) and flags accuracy gaps for an optional M3 local neural stem helper once PyTorch adds RTX 5070 `sm_120` support.
 - Lessons banked: Recorded in `docs/WORK-LOG.md` & `BACKLOG.md`.
+
+---
+
+## Task Record — Unit 4: Audible Notes + Volume Slider, 0–100% Speed Slider, Standard Musical Notation & Notation Trainer
+Task: Audible `TabHighway` Volume Slider (`0–100%`), Continuous Speed Slider (`0–100%`), Standard Guitar Treble-Clef (`8vb`) Musical Notation View + MusicXML Export, and Interactive Musical Notation Lessons (`L07`–`L09`) + `NotationTrainer`
+Lane: FULL
+Status: PARTIAL (all Web/JS/TS/WASM, Vitest `18/18`, Chrome E2E `11/11`, and visual screenshot gates VERIFIED; live human guitar & speaker listening check on Ken's machine remain Ken-gated)
+
+BASELINE
+- Clean `main` @ `7e8d679`; prior Unit 3 had discrete `50/75/90/100%` `<select>` tempo, fixed `0.7` backing gain, un-attenuated synth gain, and no Standard Musical Notation renderer or trainer.
+
+RECONCILE
+- Extended `contracts.ts` (`playbackVolume`, `StepDisplayMode`), `lessonSchema.ts` (`displayMode`), `profileStore.ts`, `guitarSynth.ts` (`setMasterVolume`), `TabHighway.tsx`, `SongsScreen.tsx`, `ImportStudioScreen.tsx`, `LessonScreen.tsx`, `LearnScreen.tsx`, `ToolsScreen.tsx`, `curriculum.ts`, `SettingsScreen.tsx`, `App.tsx`, and `scripts/e2e_verify.py` (port `4179`, never touching Ken's `4173` server).
+- Reused `musicXmlParser.ts` schema contracts (`divisions`, `<notations><technical><string><fret>`) for full bidirectional MusicXML round-trip export (`exportSongToMusicXml`).
+- Capability-map delta: Updated in [CAPABILITY-MAP.md](CAPABILITY-MAP.md).
+
+PLAN
+- Bounded unit:
+  1. Add `playbackVolume` (`0..1`) setting + global WebAudio synth gain scaling (`guitarSynth.ts`, `SettingsScreen.tsx`, `App.tsx`) where `0%` cleanly mutes with zero `pushPlaybackGate` lockout.
+  2. Build standard guitar `8vb` musical notation mapper & MusicXML 3.1 exporter (`src/music/notation.ts`) + SVG 5-line Treble Clef (`8vb`) staff component (`src/components/StaffNotation.tsx`) supporting scrolling `highway` mode and `static` mode with click-to-hear.
+  3. Upgrade `TabHighway.tsx` with `0–100%` continuous Speed slider (cleanly freezing at `0%` with zero `NaN`), `0–100%` Volume slider controlling both `Guide Sound` and synced `Song Audio`, `Tab | Notation | Tab + Notation` switcher, click-to-hear events, and MusicXML export.
+  4. Add 3 original notation lessons (`L07`–`L09` in `curriculum.ts`, `LearnScreen.tsx`, `LessonScreen.tsx`) and an interactive `NotationTrainer` (`Tools -> Notation Trainer`) supporting live WASM mic sight-reading and clickable staff/fretboard exploration.
+- Authoritative refs: `docs/REQUIREMENTS.md` (`FF-04`, `FF-06`, `FF-09`, `FF-15`, `FF-18`, `FF-20`), `docs/NORTH-STAR.md`, `PROJECT-ADAPTER.md`.
+- In scope: `apps/web/src/{App.tsx,types/contracts.ts,styles/app.css}`, `apps/web/src/audio/guitarSynth.ts`, `apps/web/src/engine/lessonSchema.ts`, `apps/web/src/storage/profileStore.ts`, `apps/web/src/music/{notation.ts,notation.test.ts}`, `apps/web/src/components/{StaffNotation.tsx,TabHighway.tsx,NotationTrainer.tsx}`, `apps/web/src/content/curriculum.ts`, `apps/web/src/screens/{LearnScreen.tsx,LessonScreen.tsx,SongsScreen.tsx,ImportStudioScreen.tsx,ToolsScreen.tsx,SettingsScreen.tsx}`, `scripts/e2e_verify.py` (port `4179`, never killing port `4173`).
+- Out of scope: Modifying Rust DSP/WASM, killing user's active `4173` server, or writing outside `FretForge`.
+- Rollback: `7e8d679` / `git revert`.
+- Acceptance criteria & negative checks:
+  1. `npm run typecheck` (`0` errors), `npm test` (including `notation.test.ts`: `midiToStaffNote`, MusicXML round-trip + empty-song negative throw, `L07`–`L09` schema validation, `TabHighway` `0–100%` speed freeze & view switch), `npm run build` (clean `apps/web/dist` refresh).
+  2. Chrome Playwright E2E on isolated port `4179` (`all_passed: true`, `0` external requests, `0` console/page errors, Audits 1–10 including `songs_volume_speed_notation` & `learn_musical_notation_trainer`), plus visual inspection of screenshots `04`, `09`, `10`.
+- Evidence locations: `evidence/e2e-browser-report.json`, `evidence/screenshots/{04,09,10}*.png`.
+
+IMPLEMENT
+- Added shared `playbackVolume` control (`0–100%`) across `guitarSynth.ts` (zero-output mute at `0%`), `SettingsScreen.tsx`, `TabHighway.tsx`, `LessonScreen.tsx`, `SongsScreen.tsx`, `ImportStudioScreen.tsx`, and `NotationTrainer.tsx`.
+- Built standard guitar Treble Clef (`8vb`) mapper + MusicXML 3.1 exporter (`apps/web/src/music/notation.ts`) and custom vector SVG renderer (`apps/web/src/components/StaffNotation.tsx`).
+- Replaced `TabHighway.tsx` dropdown with continuous `0–100%` Speed slider (`0% Paused` safe freeze), `0–100%` Volume slider (`Guide Sound` + live `backingGainRef` `Song Audio`), `Tab | Notation | Tab + Notation` toggle, click-to-hear on tab & staff notes, and `Export MusicXML`.
+- Added `NOTATION_LESSONS` (`L07`–`L09`), Track 2 section + `Notation Trainer` shortcut in `LearnScreen.tsx`, static/highway staff views + hint-hide toggle in `LessonScreen.tsx`, and `NotationTrainer.tsx` (`Tools -> Notation Trainer` Explore & live-mic Drill).
+- Left `4173` preview process (`PID 49824`) untouched and ran isolated E2E on port `4179`.
+
+VALIDATE (re-run after final CSS edit)
+- `cd apps/web && npm run typecheck` -> exit 0 (`0` errors).
+- `cd apps/web && npm test` -> exit 0 (`3 test files, 18/18 passed`).
+- `cd apps/web && npm run build` -> exit 0 (`dist/assets/index-Dkve63OT.js 422.70 kB`, `index-ChXKmgGu.css 7.08 kB`).
+- `python scripts/e2e_verify.py` (port `4179`) -> exit 0 (`all_passed: true`, `11/11` audits including `songs_volume_speed_notation` & `learn_musical_notation_trainer`, `0` external requests, `0` console/page errors; `evidence/e2e-browser-report.json`).
+- Visual Experience Gate: inspected `09-songs-notation-controls.png`, `10-notation-trainer.png`, `01-learn-desktop.png`, `05-learn-portrait-mobile.png`, and `04-tab-highway-landscape.png` (after CSS fix tightening landscape slider badges so `844x390` renders on one clean row with zero clipping).
+
+REVIEW
+- All planned Unit 4 controls, sliders, MusicXML export, notation lessons, and trainer checks `done (evidenced)`. Hardware speaker/guitar audition remains Ken-gated on `http://127.0.0.1:4173` after refresh.
+
+CLOSE
+- Status: PARTIAL (all Unit 4 offline/Chrome/Vitest/visual gates **VERIFIED**; human guitar + speaker audition check remains Ken-gated).
+- Suggested commit title: `feat(web): add audible volume/0-100% speed sliders, standard musical notation, MusicXML export, and notation trainer`
+
+AAR (Unit 4)
+- Triggers: (1) Visual inspection of `04-tab-highway-landscape.png` caught slider badge wrapping/clipping at `844x390` landscape height after adding Speed/Volume sliders; (2) avoided port `4173` collision with Ken's live preview server by isolating E2E on port `4179`.
+- Sustain: Screenshot Experience Gate at `844x390` immediately exposed the wrapped `75%` badge that automated DOM assertions missed.
+- Improve approach: Apply `flex-wrap: nowrap; min-width: 0` inside landscape compact rules whenever adding multi-slider rows.
+- Improve tools: Keeping `e2e_verify.py` on a dedicated non-default port (`4179`) prevents test runs from disrupting an open user preview on `4173`.
+- Highest-risk evidenced weakness: MusicXML export currently quantizes event offsets/durations to 16th-note subdivisions (`divisions = 4`) in 4/4 measures -> Fix: Add selectable time signatures (`3/4`, `6/8`) and triplet tuplets in a future M3 notation expansion if needed.
+- Lessons banked: Recorded in `docs/WORK-LOG.md` & `BACKLOG.md`.

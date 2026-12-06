@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sharedAudioEngine } from "../audio/audioEngine";
-import { playMetronomeClick, playSynthChord, playSynthPluck } from "../audio/guitarSynth";
+import {
+  playMetronomeClick,
+  playSynthChord,
+  playSynthPluck,
+  setMasterVolume,
+} from "../audio/guitarSynth";
 import type { Assessment, ExpectedEvent } from "../types/contracts";
+import { StaffNotation } from "./StaffNotation";
 
 // Tablature convention NEVER flips vertically in left-handed mode: always high e at top .. low E at bottom.
 const TAB_LANES = [
@@ -13,6 +19,8 @@ const TAB_LANES = [
   { stringIndex: 0, label: "E", stroke: 3.2 },
 ] as const;
 
+export type HighwayViewMode = "tab" | "notation" | "both";
+
 interface TabHighwayProps {
   events: ExpectedEvent[];
   bpm: number;
@@ -20,6 +28,12 @@ interface TabHighwayProps {
   assessmentsById: Record<string, Assessment>;
   backingAudioBuffer?: AudioBuffer | null;
   defaultGuideSound?: boolean;
+  defaultViewMode?: HighwayViewMode;
+  volume?: number; // 0..1
+  a4Hz?: number;
+  showHeadphoneHint?: boolean;
+  onVolumeChange?: (volume: number) => void;
+  onExportMusicXml?: () => void;
   onClockTick?: (beat: number, elapsedMs: number, isCountIn: boolean) => void;
   onFinished?: () => void;
   onResetRun?: () => void;
@@ -32,12 +46,20 @@ export function TabHighway({
   assessmentsById,
   backingAudioBuffer = null,
   defaultGuideSound = false,
+  defaultViewMode = "tab",
+  volume = 0.75,
+  a4Hz = 440,
+  showHeadphoneHint = false,
+  onVolumeChange,
+  onExportMusicXml,
   onClockTick,
   onFinished,
   onResetRun,
 }: TabHighwayProps) {
   const [playing, setPlaying] = useState(false);
-  const [tempoScale, setTempoScale] = useState(1);
+  const [speedPercent, setSpeedPercent] = useState(100);
+  const [vol, setVol] = useState(() => Math.round(Math.max(0, Math.min(1, volume)) * 100));
+  const [viewMode, setViewMode] = useState<HighwayViewMode>(defaultViewMode);
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [guideSound, setGuideSound] = useState(defaultGuideSound);
   const [songAudioOn, setSongAudioOn] = useState(true);
@@ -49,15 +71,22 @@ export function TabHighway({
   const lastClickedBeatRef = useRef<number>(Math.floor(-countInBeats) - 1);
   const triggeredEventsRef = useRef<Set<string>>(new Set());
   const backingSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const backingGainRef = useRef<GainNode | null>(null);
   const finishedSentRef = useRef(false);
+  const wasSlowFrozenRef = useRef(false);
+
+  useEffect(() => {
+    const next = Math.round(Math.max(0, Math.min(1, volume)) * 100);
+    setVol(next);
+  }, [volume]);
 
   const maxBeat = useMemo(() => {
     const end = events.reduce((acc, e) => Math.max(acc, e.startBeat + e.durationBeats), 4);
     return end + 1;
   }, [events]);
 
-  const effectiveBpm = bpm * tempoScale;
-  const beatDurMs = 60000 / Math.max(25, effectiveBpm);
+  const effectiveBpm = (bpm * speedPercent) / 100;
+  const beatDurMs = effectiveBpm > 0 ? 60000 / effectiveBpm : 0;
 
   const stopBackingAudio = useCallback(() => {
     if (backingSourceRef.current) {
@@ -69,12 +98,20 @@ export function TabHighway({
       }
       backingSourceRef.current = null;
     }
+    if (backingGainRef.current) {
+      try {
+        backingGainRef.current.disconnect();
+      } catch {
+        // Ignore already-disconnected gain
+      }
+      backingGainRef.current = null;
+    }
   }, []);
 
   const startBackingAudioAtBeat = useCallback(
     async (beat: number) => {
       stopBackingAudio();
-      if (!backingAudioBuffer || !songAudioOn || beat < 0) return;
+      if (!backingAudioBuffer || !songAudioOn || beat < 0 || speedPercent < 5) return;
       const offsetSec = (beat * 60) / Math.max(25, bpm);
       if (offsetSec >= backingAudioBuffer.duration) return;
       const ctx = sharedAudioEngine.getAudioContext();
@@ -83,16 +120,40 @@ export function TabHighway({
       }
       const src = ctx.createBufferSource();
       src.buffer = backingAudioBuffer;
-      src.playbackRate.value = tempoScale;
+      src.playbackRate.value = speedPercent / 100;
       const gain = ctx.createGain();
-      gain.gain.value = 0.7;
+      gain.gain.value = (vol / 100) * 0.75;
       src.connect(gain);
       gain.connect(ctx.destination);
       src.start(ctx.currentTime, offsetSec);
       backingSourceRef.current = src;
+      backingGainRef.current = gain;
     },
-    [backingAudioBuffer, songAudioOn, bpm, tempoScale, stopBackingAudio]
+    [backingAudioBuffer, songAudioOn, bpm, speedPercent, vol, stopBackingAudio]
   );
+
+  // Smooth live updates to volume & playback speed on active AudioBufferSourceNode
+  useEffect(() => {
+    setMasterVolume(vol / 100);
+    if (backingGainRef.current) {
+      backingGainRef.current.gain.value = songAudioOn ? (vol / 100) * 0.75 : 0;
+    }
+  }, [vol, songAudioOn]);
+
+  useEffect(() => {
+    if (speedPercent < 5) {
+      wasSlowFrozenRef.current = true;
+      stopBackingAudio();
+      return;
+    }
+    if (backingSourceRef.current) {
+      backingSourceRef.current.playbackRate.value = speedPercent / 100;
+      wasSlowFrozenRef.current = false;
+    } else if (wasSlowFrozenRef.current && playing && beatRef.current >= 0) {
+      wasSlowFrozenRef.current = false;
+      void startBackingAudioAtBeat(beatRef.current);
+    }
+  }, [speedPercent, playing, startBackingAudioAtBeat, stopBackingAudio]);
 
   useEffect(() => {
     beatRef.current = -countInBeats;
@@ -111,7 +172,7 @@ export function TabHighway({
       return;
     }
 
-    if (beatRef.current >= 0) {
+    if (beatRef.current >= 0 && speedPercent >= 5) {
       void startBackingAudioAtBeat(beatRef.current);
     }
 
@@ -119,67 +180,74 @@ export function TabHighway({
       if (lastFrameMsRef.current !== null) {
         const prev = beatRef.current;
         const dtMs = Math.min(100, now - lastFrameMsRef.current);
-        const dtBeats = dtMs / beatDurMs;
-        let next = prev + dtBeats;
 
-        // Start backing song audio as count-in crosses beat 0
-        if (prev < 0 && next >= 0 && backingAudioBuffer && songAudioOn) {
-          void startBackingAudioAtBeat(next);
-        }
+        // At 0% speed, freeze timeline cleanly without NaN/Infinity
+        if (speedPercent > 0 && beatDurMs > 0) {
+          const dtBeats = dtMs / beatDurMs;
+          let next = prev + dtBeats;
 
-        const wholeBeat = Math.floor(next);
-        if (wholeBeat > lastClickedBeatRef.current && next < maxBeat) {
-          lastClickedBeatRef.current = wholeBeat;
-          const isAccent = ((wholeBeat % 4) + 4) % 4 === 0;
-          void playMetronomeClick(isAccent);
-        }
+          // Start backing song audio as count-in crosses beat 0
+          if (prev < 0 && next >= 0 && backingAudioBuffer && songAudioOn && speedPercent >= 5) {
+            void startBackingAudioAtBeat(next);
+          }
 
-        // Trigger audible guitar guide synthesis as events hit PLAY LINE
-        if (guideSound && next >= 0) {
-          for (const ev of events) {
-            if (
-              !triggeredEventsRef.current.has(ev.id) &&
-              ev.startBeat <= next &&
-              ev.startBeat >= next - 0.6
-            ) {
-              triggeredEventsRef.current.add(ev.id);
-              const durSec = Math.min(1.6, Math.max(0.28, (ev.durationBeats * beatDurMs) / 1000));
-              if (ev.kind === "chord" && ev.midiPitches.length > 1) {
-                void playSynthChord(ev.midiPitches);
-              } else if (ev.midiPitches.length > 0) {
-                void playSynthPluck(ev.midiPitches[0], durSec);
+          const wholeBeat = Math.floor(next);
+          if (wholeBeat > lastClickedBeatRef.current && next < maxBeat) {
+            lastClickedBeatRef.current = wholeBeat;
+            const isAccent = ((wholeBeat % 4) + 4) % 4 === 0;
+            void playMetronomeClick(isAccent, vol / 100);
+          }
+
+          // Trigger audible guitar guide synthesis as events hit PLAY LINE
+          if (guideSound && vol > 0 && next >= 0) {
+            for (const ev of events) {
+              if (
+                !triggeredEventsRef.current.has(ev.id) &&
+                ev.startBeat <= next &&
+                ev.startBeat >= next - 0.6
+              ) {
+                triggeredEventsRef.current.add(ev.id);
+                const durSec = Math.min(
+                  1.8,
+                  Math.max(0.28, (ev.durationBeats * beatDurMs) / 1000)
+                );
+                if (ev.kind === "chord" && ev.midiPitches.length > 1) {
+                  void playSynthChord(ev.midiPitches, a4Hz, vol / 100);
+                } else if (ev.midiPitches.length > 0) {
+                  void playSynthPluck(ev.midiPitches[0], durSec, a4Hz, 0, vol / 100);
+                }
               }
             }
           }
-        }
 
-        if (next >= maxBeat) {
-          if (loopEnabled) {
-            next = 0;
-            lastClickedBeatRef.current = -1;
-            triggeredEventsRef.current.clear();
-            stopBackingAudio();
-            if (backingAudioBuffer && songAudioOn) {
-              void startBackingAudioAtBeat(0);
+          if (next >= maxBeat) {
+            if (loopEnabled) {
+              next = 0;
+              lastClickedBeatRef.current = -1;
+              triggeredEventsRef.current.clear();
+              stopBackingAudio();
+              if (backingAudioBuffer && songAudioOn && speedPercent >= 5) {
+                void startBackingAudioAtBeat(0);
+              }
+              onResetRun?.();
+            } else {
+              next = maxBeat;
+              beatRef.current = next;
+              setCurrentBeat(next);
+              setPlaying(false);
+              stopBackingAudio();
+              if (!finishedSentRef.current) {
+                finishedSentRef.current = true;
+                onFinished?.();
+              }
+              return;
             }
-            onResetRun?.();
-          } else {
-            next = maxBeat;
-            beatRef.current = next;
-            setCurrentBeat(next);
-            setPlaying(false);
-            stopBackingAudio();
-            if (!finishedSentRef.current) {
-              finishedSentRef.current = true;
-              onFinished?.();
-            }
-            return;
           }
-        }
 
-        beatRef.current = next;
-        setCurrentBeat(next);
-        onClockTick?.(next, next * beatDurMs, next < 0);
+          beatRef.current = next;
+          setCurrentBeat(next);
+          onClockTick?.(next, next * beatDurMs, next < 0);
+        }
       }
       lastFrameMsRef.current = now;
       rafRef.current = requestAnimationFrame(tick);
@@ -192,6 +260,7 @@ export function TabHighway({
     };
   }, [
     playing,
+    speedPercent,
     beatDurMs,
     maxBeat,
     loopEnabled,
@@ -199,6 +268,8 @@ export function TabHighway({
     songAudioOn,
     backingAudioBuffer,
     events,
+    vol,
+    a4Hz,
     startBackingAudioAtBeat,
     stopBackingAudio,
     onClockTick,
@@ -230,6 +301,26 @@ export function TabHighway({
     }
   };
 
+  const handleAuditionEvent = useCallback(
+    (ev: ExpectedEvent) => {
+      const effectiveVol = Math.max(0, Math.min(1, vol / 100));
+      if (effectiveVol <= 0.001) return;
+      if (ev.kind === "chord" && ev.midiPitches.length > 1) {
+        void playSynthChord(ev.midiPitches, a4Hz, effectiveVol);
+      } else if (ev.midiPitches.length > 0) {
+        void playSynthPluck(ev.midiPitches[0], 0.9, a4Hz, 0, effectiveVol);
+      }
+    },
+    [vol, a4Hz]
+  );
+
+  const handleVolumeSlider = (nextPercent: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(nextPercent)));
+    setVol(clamped);
+    setMasterVolume(clamped / 100);
+    onVolumeChange?.(clamped / 100);
+  };
+
   const playLineX = 160;
   const pxPerBeat = 96;
 
@@ -250,14 +341,47 @@ export function TabHighway({
     <div className="ff-panel" data-testid="tab-highway">
       <div className="ff-between">
         <div>
-          <span className="ff-tag">TIMED TABLATURE HIGHWAY · {Math.round(effectiveBpm)} BPM</span>
+          <span className="ff-tag">
+            TIMED HIGHWAY · {speedPercent === 0 ? "PAUSED (0 BPM)" : `${Math.round(effectiveBpm)} BPM`}
+          </span>
           <p className="ff-muted">
             {currentBeat < 0
               ? `Count-in: ${Math.ceil(Math.abs(currentBeat))}...`
               : `Beat ${Math.max(0, currentBeat).toFixed(1)} / ${maxBeat.toFixed(0)}`}
           </p>
         </div>
+
         <div className="ff-row">
+          <div className="ff-row" role="group" aria-label="Display mode" style={{ gap: 4 }}>
+            <button
+              type="button"
+              className={viewMode === "tab" ? "active" : ""}
+              aria-pressed={viewMode === "tab"}
+              onClick={() => setViewMode("tab")}
+              data-testid="view-mode-tab"
+            >
+              Tab
+            </button>
+            <button
+              type="button"
+              className={viewMode === "notation" ? "active" : ""}
+              aria-pressed={viewMode === "notation"}
+              onClick={() => setViewMode("notation")}
+              data-testid="view-mode-notation"
+            >
+              Notation
+            </button>
+            <button
+              type="button"
+              className={viewMode === "both" ? "active" : ""}
+              aria-pressed={viewMode === "both"}
+              onClick={() => setViewMode("both")}
+              data-testid="view-mode-both"
+            >
+              Tab + Notation
+            </button>
+          </div>
+
           <button
             type="button"
             className={playing ? "amber" : "primary"}
@@ -269,176 +393,256 @@ export function TabHighway({
           <button type="button" onClick={handleReset} data-testid="highway-reset-btn">
             Reset
           </button>
+          {onExportMusicXml && (
+            <button
+              type="button"
+              onClick={onExportMusicXml}
+              data-testid="export-musicxml-btn"
+            >
+              Export MusicXML
+            </button>
+          )}
         </div>
       </div>
 
-      <div className="ff-svg-box">
-        <svg
-          data-testid="tab-highway-svg"
-          viewBox="0 0 780 264"
-          role="img"
-          aria-label="Six-lane tablature highway (e B G D A E top to bottom)"
-        >
-          <rect x={54} y={32} width={712} height={200} rx={12} fill="#151d2a" stroke="#364459" />
+      {showHeadphoneHint && guideSound && (
+        <small className="ff-muted">
+          Mic active: speaker Guide Sound engages the anti-bleed playback gate while playing; use headphones or mute Guide Sound when grading yourself.
+        </small>
+      )}
 
-          {/* Beat grid lines */}
-          {Array.from({ length: totalBars + 2 }, (_, b) => {
-            const x = playLineX + (b - currentBeat) * pxPerBeat;
-            if (x < 56 || x > 764) return null;
-            return (
-              <line
-                key={`beat-${b}`}
-                x1={x}
-                y1={32}
-                x2={x}
-                y2={232}
-                stroke={b % 4 === 0 ? "#4e6380" : "#2f3d52"}
-                strokeDasharray={b % 4 === 0 ? undefined : "4 5"}
-                strokeWidth={b % 4 === 0 ? 1.8 : 1}
-              />
-            );
-          })}
+      {(viewMode === "notation" || viewMode === "both") && (
+        <StaffNotation
+          mode="highway"
+          events={events}
+          currentBeat={currentBeat}
+          maxBeat={maxBeat}
+          assessmentsById={assessmentsById}
+          playLineX={playLineX}
+          pxPerBeat={pxPerBeat}
+          onClickEvent={handleAuditionEvent}
+        />
+      )}
 
-          {/* 6 Tab Lanes (high e always on top!) */}
-          {TAB_LANES.map((lane, i) => {
-            const y = 52 + i * 32;
-            return (
-              <g key={lane.label}>
-                <text
-                  x={26}
-                  y={y + 5}
-                  fill="#f8fafc"
-                  fontSize={16}
-                  fontWeight={700}
-                  textAnchor="middle"
-                  data-testid={`tab-lane-label-${i}`}
-                >
-                  {lane.label}
-                </text>
-                <line
-                  x1={56}
-                  x2={764}
-                  y1={y}
-                  y2={y}
-                  stroke="#9eacbe"
-                  strokeWidth={lane.stroke}
-                />
-              </g>
-            );
-          })}
-
-          {/* Chord captions */}
-          {chordCaptions.map(([beat, name]) => {
-            const x = playLineX + (beat - currentBeat) * pxPerBeat;
-            if (x < 68 || x > 748) return null;
-            return (
-              <g key={`cap-${beat}-${name}`}>
-                <rect x={x - 24} y={6} width={48} height={22} rx={6} fill="#2dd4bf" />
-                <text
-                  x={x}
-                  y={21}
-                  fill="#062c2b"
-                  fontSize={12}
-                  fontWeight={800}
-                  textAnchor="middle"
-                >
-                  {name}
-                </text>
-              </g>
-            );
-          })}
-
-          {/* Events */}
-          {events.map((ev) => {
-            const x = playLineX + (ev.startBeat - currentBeat) * pxPerBeat;
-            if (x < 64 || x > 756) return null;
-            const laneIdx = TAB_LANES.findIndex((l) => l.stringIndex === ev.stringIndex);
-            const y = 52 + Math.max(0, laneIdx) * 32;
-            const assess = assessmentsById[ev.id];
-            const fill =
-              assess?.status === "correct"
-                ? "#2dd4bf"
-                : assess?.status === "incorrect" || assess?.status === "missing"
-                ? "#f87171"
-                : assess?.status === "uncertain"
-                ? "#fbbf24"
-                : "#f8fafc";
-
-            return (
-              <g key={ev.id}>
-                {ev.kind === "chord" && (
-                  <rect
-                    x={x - 20}
-                    y={44}
-                    width={40}
-                    height={176}
-                    rx={8}
-                    fill={fill}
-                    fillOpacity={0.22}
-                    stroke={fill}
-                    strokeWidth={2}
-                  />
-                )}
-                <rect
-                  x={x - 17}
-                  y={y - 14}
-                  width={34}
-                  height={28}
-                  rx={7}
-                  fill={fill}
-                  stroke={ev.uncertain ? "#fbbf24" : undefined}
-                  strokeWidth={ev.uncertain ? 2.5 : undefined}
-                  strokeDasharray={ev.uncertain ? "3 2" : undefined}
-                />
-                <text
-                  x={x}
-                  y={y + 5}
-                  fill="#111827"
-                  fontSize={15}
-                  fontWeight={800}
-                  textAnchor="middle"
-                >
-                  {ev.kind === "chord" ? ev.chordName ?? "Ch" : ev.fret}
-                </text>
-                {ev.uncertain && (
-                  <text x={x + 15} y={y - 11} fill="#fbbf24" fontSize={11} fontWeight={800}>
-                    ?
-                  </text>
-                )}
-              </g>
-            );
-          })}
-
-          {/* Teal PLAY LINE */}
-          <line x1={playLineX} y1={28} x2={playLineX} y2={238} stroke="#2dd4bf" strokeWidth={4} />
-          <text
-            x={playLineX}
-            y={256}
-            fill="#2dd4bf"
-            fontSize={12}
-            fontWeight={800}
-            textAnchor="middle"
+      {(viewMode === "tab" || viewMode === "both") && (
+        <div className="ff-svg-box">
+          <svg
+            data-testid="tab-highway-svg"
+            viewBox="0 0 780 264"
+            role="img"
+            aria-label="Six-lane tablature highway (e B G D A E top to bottom)"
           >
-            PLAY LINE
-          </text>
-        </svg>
-      </div>
+            <rect x={54} y={32} width={712} height={200} rx={12} fill="#151d2a" stroke="#364459" />
 
-      <div className="ff-between">
-        <div className="ff-row">
-          <label className="ff-row">
-            <span>Tempo</span>
-            <select
-              aria-label="Practice tempo scale"
-              value={tempoScale}
-              onChange={(e) => setTempoScale(Number(e.target.value))}
+            {/* Beat grid lines */}
+            {Array.from({ length: totalBars + 2 }, (_, b) => {
+              const x = playLineX + (b - currentBeat) * pxPerBeat;
+              if (x < 56 || x > 764) return null;
+              return (
+                <line
+                  key={`beat-${b}`}
+                  x1={x}
+                  y1={32}
+                  x2={x}
+                  y2={232}
+                  stroke={b % 4 === 0 ? "#4e6380" : "#2f3d52"}
+                  strokeDasharray={b % 4 === 0 ? undefined : "4 5"}
+                  strokeWidth={b % 4 === 0 ? 1.8 : 1}
+                />
+              );
+            })}
+
+            {/* 6 Tab Lanes (high e always on top!) */}
+            {TAB_LANES.map((lane, i) => {
+              const y = 52 + i * 32;
+              return (
+                <g key={lane.label}>
+                  <text
+                    x={26}
+                    y={y + 5}
+                    fill="#f8fafc"
+                    fontSize={16}
+                    fontWeight={700}
+                    textAnchor="middle"
+                    data-testid={`tab-lane-label-${i}`}
+                  >
+                    {lane.label}
+                  </text>
+                  <line
+                    x1={56}
+                    x2={764}
+                    y1={y}
+                    y2={y}
+                    stroke="#9eacbe"
+                    strokeWidth={lane.stroke}
+                  />
+                </g>
+              );
+            })}
+
+            {/* Chord captions */}
+            {chordCaptions.map(([beat, name]) => {
+              const x = playLineX + (beat - currentBeat) * pxPerBeat;
+              if (x < 68 || x > 748) return null;
+              return (
+                <g key={`cap-${beat}-${name}`}>
+                  <rect x={x - 24} y={6} width={48} height={22} rx={6} fill="#2dd4bf" />
+                  <text
+                    x={x}
+                    y={21}
+                    fill="#062c2b"
+                    fontSize={12}
+                    fontWeight={800}
+                    textAnchor="middle"
+                  >
+                    {name}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* Events (click any event to hear it!) */}
+            {events.map((ev) => {
+              const x = playLineX + (ev.startBeat - currentBeat) * pxPerBeat;
+              if (x < 64 || x > 756) return null;
+              const laneIdx = TAB_LANES.findIndex((l) => l.stringIndex === ev.stringIndex);
+              const y = 52 + Math.max(0, laneIdx) * 32;
+              const assess = assessmentsById[ev.id];
+              const fill =
+                assess?.status === "correct"
+                  ? "#2dd4bf"
+                  : assess?.status === "incorrect" || assess?.status === "missing"
+                  ? "#f87171"
+                  : assess?.status === "uncertain"
+                  ? "#fbbf24"
+                  : "#f8fafc";
+
+              return (
+                <g
+                  key={ev.id}
+                  onClick={() => handleAuditionEvent(ev)}
+                  style={{ cursor: "pointer" }}
+                  data-testid={`tab-event-${ev.id}`}
+                >
+                  {ev.kind === "chord" && (
+                    <rect
+                      x={x - 20}
+                      y={44}
+                      width={40}
+                      height={176}
+                      rx={8}
+                      fill={fill}
+                      fillOpacity={0.22}
+                      stroke={fill}
+                      strokeWidth={2}
+                    />
+                  )}
+                  <rect
+                    x={x - 17}
+                    y={y - 14}
+                    width={34}
+                    height={28}
+                    rx={7}
+                    fill={fill}
+                    stroke={ev.uncertain ? "#fbbf24" : undefined}
+                    strokeWidth={ev.uncertain ? 2.5 : undefined}
+                    strokeDasharray={ev.uncertain ? "3 2" : undefined}
+                  />
+                  <text
+                    x={x}
+                    y={y + 5}
+                    fill="#111827"
+                    fontSize={15}
+                    fontWeight={800}
+                    textAnchor="middle"
+                  >
+                    {ev.kind === "chord" ? ev.chordName ?? "Ch" : ev.fret}
+                  </text>
+                  {ev.uncertain && (
+                    <text x={x + 15} y={y - 11} fill="#fbbf24" fontSize={11} fontWeight={800}>
+                      ?
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+
+            {/* Teal PLAY LINE */}
+            <line x1={playLineX} y1={28} x2={playLineX} y2={238} stroke="#2dd4bf" strokeWidth={4} />
+            <text
+              x={playLineX}
+              y={256}
+              fill="#2dd4bf"
+              fontSize={12}
+              fontWeight={800}
+              textAnchor="middle"
             >
-              <option value={0.5}>50%</option>
-              <option value={0.75}>75%</option>
-              <option value={0.9}>90%</option>
-              <option value={1}>100%</option>
-            </select>
-          </label>
+              PLAY LINE
+            </text>
+          </svg>
+        </div>
+      )}
+
+      <div className="ff-between ff-highway-controls" style={{ gap: 12 }}>
+        <label className="ff-row" style={{ flex: "1 1 200px" }}>
+          <span>Speed</span>
+          <input
+            type="range"
+            aria-label="Playback speed percent"
+            min={0}
+            max={100}
+            step={1}
+            value={speedPercent}
+            onChange={(e) => setSpeedPercent(Number(e.target.value))}
+            data-testid="highway-speed-slider"
+            style={{ flex: "1 1 110px" }}
+          />
+          <span
+            className="ff-badge"
+            data-testid="highway-speed-readout"
+            style={{ minWidth: 68, justifyContent: "center" }}
+          >
+            {speedPercent === 0 ? "0% Paused" : `${speedPercent}%`}
+          </span>
+        </label>
+
+        <label className="ff-row" style={{ flex: "1 1 180px" }}>
+          <span>Volume</span>
+          <input
+            type="range"
+            aria-label="Playback volume percent"
+            min={0}
+            max={100}
+            step={1}
+            value={vol}
+            onChange={(e) => handleVolumeSlider(Number(e.target.value))}
+            data-testid="highway-volume-slider"
+            style={{ flex: "1 1 96px" }}
+          />
+          <span
+            className="ff-badge"
+            data-testid="highway-volume-readout"
+            style={{ minWidth: 58, justifyContent: "center" }}
+          >
+            {vol === 0 ? "0% Muted" : `${vol}%`}
+          </span>
+        </label>
+
+        <label className="ff-row" style={{ flex: "1 1 180px" }}>
+          <span>Seek</span>
+          <input
+            type="range"
+            aria-label="Seek timeline"
+            min={-countInBeats}
+            max={maxBeat}
+            step={0.25}
+            value={currentBeat}
+            onChange={(e) => handleSeek(Number(e.target.value))}
+            style={{ flex: "1 1 100px" }}
+          />
+        </label>
+
+        <div className="ff-row">
           <button
             type="button"
             className={loopEnabled ? "active" : ""}
@@ -468,20 +672,6 @@ export function TabHighway({
             </button>
           )}
         </div>
-
-        <label className="ff-row" style={{ flex: "1 1 200px", maxWidth: 320 }}>
-          <span>Seek</span>
-          <input
-            type="range"
-            aria-label="Seek timeline"
-            min={-countInBeats}
-            max={maxBeat}
-            step={0.25}
-            value={currentBeat}
-            onChange={(e) => handleSeek(Number(e.target.value))}
-            style={{ width: "100%" }}
-          />
-        </label>
       </div>
     </div>
   );

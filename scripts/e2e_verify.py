@@ -16,7 +16,8 @@ FIXTURES = ROOT / "fixtures" / "v1"
 EVIDENCE_DIR = ROOT / "evidence"
 SHOTS_DIR = EVIDENCE_DIR / "screenshots"
 CHROME_PATH = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-BASE_URL = "http://127.0.0.1:4173"
+E2E_PORT = 4179
+BASE_URL = f"http://127.0.0.1:{E2E_PORT}"
 
 
 def wait_for_server(url: str, proc: subprocess.Popen, timeout_s: float = 20.0) -> None:
@@ -57,8 +58,8 @@ def attach_guards(page, external_reqs: list, console_errors: list, page_errors: 
     def on_req(req):
         url = req.url
         if not (
-            url.startswith("http://127.0.0.1:4173")
-            or url.startswith("http://localhost:4173")
+            url.startswith(f"http://127.0.0.1:{E2E_PORT}")
+            or url.startswith(f"http://localhost:{E2E_PORT}")
             or url.startswith("data:")
             or url.startswith("blob:")
         ):
@@ -88,7 +89,7 @@ def main() -> int:
     # Start vite preview directly via node (no npx proxy delay) and guarantee teardown
     vite_js = str(WEB_DIR / "node_modules" / "vite" / "bin" / "vite.js")
     server = subprocess.Popen(
-        ["node", vite_js, "preview", "--host", "127.0.0.1", "--port", "4173", "--strictPort"],
+        ["node", vite_js, "preview", "--host", "127.0.0.1", "--port", str(E2E_PORT), "--strictPort"],
         cwd=str(WEB_DIR),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -440,6 +441,81 @@ def main() -> int:
             report["audits"]["import_ascii_tab_playable"] = {
                 "passed": ("Guide Sound: On" in guide_btn_text) and page_imp.is_visible('[data-testid="tab-event-editor"]'),
                 "guide_button": guide_btn_text,
+            }
+
+            # Audit 9: Songs -> Speed 0-100% slider, Volume 0-100% slider, Tab + Notation switch, MusicXML export
+            page_imp.click('[data-testid="nav-songs"]')
+            page_imp.wait_for_selector('[data-testid="song-freeplay-song-iron-porch"]')
+            page_imp.click('[data-testid="song-freeplay-song-iron-porch"]')
+            page_imp.wait_for_selector('[data-testid="highway-speed-slider"]')
+            speed_min = page_imp.get_attribute('[data-testid="highway-speed-slider"]', "min")
+            speed_max = page_imp.get_attribute('[data-testid="highway-speed-slider"]', "max")
+            page_imp.fill('[data-testid="highway-speed-slider"]', "0")
+            speed_zero_txt = page_imp.text_content('[data-testid="highway-speed-readout"]') or ""
+            page_imp.fill('[data-testid="highway-speed-slider"]', "65")
+            speed_65_txt = page_imp.text_content('[data-testid="highway-speed-readout"]') or ""
+            page_imp.fill('[data-testid="highway-volume-slider"]', "40")
+            vol_40_txt = page_imp.text_content('[data-testid="highway-volume-readout"]') or ""
+
+            both_visible = page_imp.is_visible('[data-testid="tab-highway-svg"]') and page_imp.is_visible('[data-testid="staff-notation-svg"]')
+            page_imp.click('[data-testid="view-mode-notation"]')
+            notation_only_ok = page_imp.is_visible('[data-testid="staff-notation-svg"]') and (not page_imp.is_visible('[data-testid="tab-highway-svg"]'))
+            page_imp.click('[data-testid="view-mode-both"]')
+            xml_btn_visible = page_imp.is_visible('[data-testid="export-musicxml-btn"]')
+            shot9 = str(SHOTS_DIR / "09-songs-notation-controls.png")
+            page_imp.screenshot(path=shot9, full_page=True)
+            report["screenshots"].append(shot9)
+
+            report["audits"]["songs_volume_speed_notation"] = {
+                "passed": (
+                    speed_min == "0"
+                    and speed_max == "100"
+                    and "0%" in speed_zero_txt
+                    and "65%" in speed_65_txt
+                    and "40%" in vol_40_txt
+                    and both_visible
+                    and notation_only_ok
+                    and xml_btn_visible
+                ),
+                "speed_zero": speed_zero_txt,
+                "speed_65": speed_65_txt,
+                "volume_40": vol_40_txt,
+                "both_visible": both_visible,
+                "notation_only_ok": notation_only_ok,
+                "xml_btn_visible": xml_btn_visible,
+            }
+
+            # Audit 10: Learn Musical Notation (L07 unlocked -> staff + fretboard) + NotationTrainer Explore & Drill
+            page_imp.click('[data-testid="nav-learn"]')
+            page_imp.wait_for_selector('[data-testid="start-L07-notation-open-strings"]')
+            page_imp.click('[data-testid="start-L07-notation-open-strings"]')
+            page_imp.click('[data-testid="lesson-to-demo-btn"]')
+            page_imp.click('[data-testid="explain-ack-btn"]')
+            page_imp.click('[data-testid="lesson-to-demo-btn"]')
+            l07_staff_and_fret = page_imp.is_visible('[data-testid="staff-notation-svg"]') and page_imp.is_visible('[data-testid="fretboard-svg"]')
+            page_imp.click('[data-testid="lesson-exit-btn"]')
+
+            page_imp.click('[data-testid="open-notation-trainer-shortcut"]')
+            page_imp.wait_for_selector('[data-testid="notation-trainer"]')
+            page_imp.click('[data-testid="explore-note-G3"]')
+            explore_visible = page_imp.is_visible('[data-testid="staff-notation-svg"]') and page_imp.is_visible('[data-testid="fretboard-svg"]')
+            page_imp.click('[data-testid="notation-mode-drill"]')
+            page_imp.wait_for_selector('[data-testid="drill-note-btn-E"]')
+            page_imp.click('[data-testid="drill-note-btn-E"]')
+            drill_feedback = page_imp.text_content('[data-testid="drill-feedback"]') or ""
+            shot10 = str(SHOTS_DIR / "10-notation-trainer.png")
+            page_imp.screenshot(path=shot10, full_page=True)
+            report["screenshots"].append(shot10)
+
+            report["audits"]["learn_musical_notation_trainer"] = {
+                "passed": (
+                    l07_staff_and_fret
+                    and explore_visible
+                    and len(drill_feedback) > 10
+                ),
+                "l07_staff_and_fret": l07_staff_and_fret,
+                "explore_visible": explore_visible,
+                "drill_feedback": drill_feedback,
             }
 
             browser_imp.close()

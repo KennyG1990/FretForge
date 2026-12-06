@@ -123,12 +123,20 @@ export interface ExpectedEvent {
 }
 
 export type StepMode = "explain" | "tuner_check" | "untimed" | "timed_highway" | "chord_static";
+export type StepDisplayMode =
+  | "fretboard"
+  | "staff"
+  | "staff_and_fretboard"
+  | "tab"
+  | "notation"
+  | "both";
 
 export interface LessonStep {
   id: string;
   title: string;
   instruction: string;
   mode: StepMode;
+  displayMode?: StepDisplayMode;
   bpm: number;
   countInBeats: number;
   targetChordId?: string;
@@ -235,6 +243,7 @@ export interface AppSettings {
   experience: ExperienceLevel;
   a4Hz: number;
   noiseFloorDb: number;
+  playbackVolume: number; // 0..1
   textScale: TextScale;
   highContrast: boolean;
   reducedMotion: boolean;

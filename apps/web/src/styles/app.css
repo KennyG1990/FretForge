@@ -352,9 +352,9 @@ textarea {
   }
 
   .ff-shell.ff-practice-mode .ff-panel {
-    padding: 6px 10px;
+    padding: 5px 10px;
     gap: 4px;
-    border-radius: 12px;
+    border-radius: 10px;
   }
 
   .ff-shell.ff-practice-mode .ff-lesson-topbar .ff-tag,
@@ -363,7 +363,7 @@ textarea {
   }
 
   .ff-shell.ff-practice-mode .ff-lesson-topbar h2 {
-    font-size: 0.95rem;
+    font-size: 0.92rem;
   }
 
   .ff-shell.ff-practice-mode .ff-practice-heading .ff-tag {
@@ -371,12 +371,12 @@ textarea {
   }
 
   .ff-shell.ff-practice-mode .ff-practice-heading h3 {
-    font-size: 0.95rem;
+    font-size: 0.92rem;
   }
 
   .ff-shell.ff-practice-mode .ff-practice-mic-banner {
-    padding: 4px 8px;
-    font-size: 0.8rem;
+    padding: 3px 8px;
+    font-size: 0.78rem;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -385,13 +385,39 @@ textarea {
 
   .ff-shell.ff-practice-mode button,
   .ff-shell.ff-practice-mode select {
-    min-height: 36px;
-    padding: 4px 10px;
-    font-size: 0.85rem;
+    min-height: 30px;
+    padding: 2px 8px;
+    font-size: 0.78rem;
+  }
+
+  .ff-shell.ff-practice-mode .ff-highway-controls {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 6px;
+    font-size: 0.75rem;
+  }
+
+  .ff-shell.ff-practice-mode .ff-highway-controls label {
+    flex: 1 1 0 !important;
+    min-width: 0;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .ff-shell.ff-practice-mode .ff-highway-controls .ff-badge {
+    padding: 2px 5px;
+    font-size: 0.7rem;
+    min-width: 38px !important;
+  }
+
+  .ff-shell.ff-practice-mode .ff-highway-controls input[type="range"] {
+    min-height: 22px;
+    min-width: 48px;
+    padding: 0;
   }
 
   .ff-shell.ff-practice-mode .ff-svg-box svg {
-    max-height: 175px;
+    max-height: 126px;
     width: 100%;
   }
 

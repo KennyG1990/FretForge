@@ -22,6 +22,9 @@ export const LessonStepSchema = z.object({
   title: z.string().min(1),
   instruction: z.string().min(1),
   mode: z.enum(["explain", "tuner_check", "untimed", "timed_highway", "chord_static"]),
+  displayMode: z
+    .enum(["fretboard", "staff", "staff_and_fretboard", "tab", "notation", "both"])
+    .optional(),
   bpm: z.number().min(30).max(220),
   countInBeats: z.number().int().min(0).max(8),
   targetChordId: z.string().optional(),
