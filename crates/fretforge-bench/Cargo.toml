@@ -1,0 +1,9 @@
+[package]
+name = "fretforge-bench"
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+description = "Deterministic guitar fixture generator and M0/M2 DSP benchmark harness"
+
+[dependencies]
+fretforge-dsp = { path = "../fretforge-dsp" }

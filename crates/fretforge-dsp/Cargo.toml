@@ -1,0 +1,11 @@
+[package]
+name = "fretforge-dsp"
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+description = "Offline-first deterministic guitar DSP core (native + wasm32)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
