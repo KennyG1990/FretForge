@@ -1,0 +1,8 @@
+/target/
+apps/web/node_modules/
+apps/web/dist/
+**/__pycache__/
+*.pyc
+*.log
+.DS_Store
+Thumbs.db
