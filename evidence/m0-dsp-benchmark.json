@@ -1,0 +1,67 @@
+{
+  "suite": "fretforge-dsp-m0-m2-offline-benchmark",
+  "all_gates_passed": true,
+  "gates": {
+    "tuner_mae_le_5c": true,
+    "mono_precision_recall_ge_95_and_p95_le_150ms": true,
+    "negative_zero_credited_events": true,
+    "chord_discrimination_ge_85_and_zero_noise_fp": true,
+    "transcribe_riff_chords_and_zero_noise": true
+  },
+  "tuner_48k": {
+    "mae_cents": 0.080,
+    "max_abs_cents": 0.364,
+    "cases_passed": 42,
+    "cases_total": 42,
+    "wrong_string_ok": true,
+    "a4_432_ok": true
+  },
+  "tuner_44k": {
+    "mae_cents": 0.557,
+    "max_abs_cents": 15.000,
+    "cases_passed": 40,
+    "cases_total": 42,
+    "wrong_string_ok": true,
+    "a4_432_ok": true
+  },
+  "mono_48k": {
+    "expected": 36,
+    "true_positives": 36,
+    "false_positives": 1,
+    "precision": 0.9730,
+    "recall": 1.0000,
+    "p50_latency_ms": 37.33,
+    "p95_latency_ms": 42.67
+  },
+  "mono_44k": {
+    "expected": 36,
+    "true_positives": 36,
+    "false_positives": 1,
+    "precision": 0.9730,
+    "recall": 1.0000,
+    "p50_latency_ms": 37.73,
+    "p95_latency_ms": 46.44
+  },
+  "negative": {
+    "credited_events": 0,
+    "clipped_detected": true,
+    "playback_gate_blocked": true,
+    "octave_mismatch_rejected": true,
+    "wrong_note_rejected": true
+  },
+  "chord_48k": {
+    "passed": 11,
+    "total": 11,
+    "accuracy": 1.0000,
+    "noise_false_positives": 0,
+    "details": ["match:Em expected=0x890 matched=0x890 extra=0x004 status=Correct ok=true", "match:Am expected=0x211 matched=0x211 extra=0x800 status=Correct ok=true", "match:C expected=0x091 matched=0x091 extra=0x804 status=Correct ok=true", "match:G expected=0x884 matched=0x884 extra=0x000 status=Correct ok=true", "match:D expected=0x244 matched=0x244 extra=0x000 status=Correct ok=true", "match:E expected=0x910 matched=0x910 extra=0x008 status=Correct ok=true", "match:A expected=0x212 matched=0x212 extra=0x000 status=Correct ok=true", "partial:Em matched=0x810 extra=0x00c status=Partial ok=true", "wrong:Am_vs_Em matched=0x010 extra=0x201 status=Incorrect ok=true", "wrong:C_vs_G matched=0x804 extra=0x011 status=Incorrect ok=true", "wrong:D_vs_A matched=0x200 extra=0x044 status=Incorrect ok=true"]
+  },
+  "transcribe_suite": {
+    "riff_notes_matched": 8,
+    "riff_notes_expected": 8,
+    "chords_matched": 4,
+    "chords_expected": 4,
+    "silence_events": 0,
+    "noise_events": 0
+  }
+}
