@@ -240,3 +240,59 @@ AAR (Unit 4)
 - Improve tools: Keeping `e2e_verify.py` on a dedicated non-default port (`4179`) prevents test runs from disrupting an open user preview on `4173`.
 - Highest-risk evidenced weakness: MusicXML export currently quantizes event offsets/durations to 16th-note subdivisions (`divisions = 4`) in 4/4 measures -> Fix: Add selectable time signatures (`3/4`, `6/8`) and triplet tuplets in a future M3 notation expansion if needed.
 - Lessons banked: Recorded in `docs/WORK-LOG.md` & `BACKLOG.md`.
+
+---
+
+## Task Record — Unit 5: Multi-Track Audio-to-Tab (WASM HPSS Solo + Local AI 6-Stem Demucs/Basic Pitch + IndexedDB Audio)
+Task: Multi-Track Audio-to-Tab Separation (`Lead Guitar / Solo`, `Guitar Full`, `Rhythm Chords`, `Bass`, `Vocals`) with Rust WASM Spectral HPSS, Local `htdemucs_6s` + `Basic Pitch` ONNX Studio, and IndexedDB Stem Persistence (`FF-15`, `FF-09`)
+Lane: FULL
+Status: VERIFIED (offline Rust DSP, WASM, Vitest, Chrome E2E, live `:4174` AI Studio HTTP & stem download, and visual screenshots all passed; GitHub issue sync `#1`–`#23` remains external-auth `BLOCKED` and live audition with Ken's Suno `.mp3` on his speakers is ready on `4173`/`4174`)
+
+BASELINE
+- Pushed `origin/main` at `853456b`; open user preview server on `http://127.0.0.1:4173` (`PID 49824`) preserved untouched; RTX 5070 (`sm_120`) confirmed unsupported under PyTorch `2.5.1+cu121` (`RuntimeError: no kernel image`), triggering clean CPU fallback.
+
+RECONCILE
+- Reused `ChordAnalyzer` in `crates/fretforge-dsp/src/chord.rs` (extracted shared `compute_spectrum_range` / `spectrum_slice`) rather than duplicating FFT transforms.
+- Reused `audioTranscriber.ts`, `midiParser.ts`, `ImportStudioScreen.tsx`, `SongsScreen.tsx`, `TabHighway.tsx`, `App.tsx`, and `launch_fretforge.bat`.
+- Added `.venv/`, `.models/`, `.tmp_stems/` to `.gitignore`; kept 3-strike / standing-hazard sweep clean (localhost `127.0.0.1:4174` bound, `<= 200 MB` upload limit, path-traversal-guarded stem downloads, no external requests on page load).
+
+PLAN
+- Root cause reproduced: `transcribe.rs` fed full-band mixes into monophonic live-mic YIN (`FretForgeEngine`) and dropped notes with `confidence < 0.80` in Hybrid mode, yielding zero solo notes on dense tracks, while `SongDefinition` flattened to one event array and lost uploaded audio after save.
+- Bounded unit:
+  1. Reuse `ChordAnalyzer` FFT in `chord.rs` -> upgrade `transcribe.rs` with STFT Spectral HPSS + locally-whitened harmonic comb melody/solo & bass extractors (`MAX_HALF_HZ = 22.0`, generalized `k = 2..=16` integer-harmonic ghost suppression, log-compressed chroma) + add `full_band_solo.wav` stress fixture in `fretforge-bench`.
+  2. Set up isolated `.venv` + cached `.models/` (`htdemucs_6s` + Spotify `Basic Pitch` `nmp.onnx`) and `scripts/ai_studio_server.py` (`127.0.0.1:4174`, `ffmpeg`-backed full-song separation, silence rejection).
+  3. Add `SongTrack[]`, IndexedDB `audioBlobStore.ts`, `ImportStudioScreen` multi-track switcher + stem audio selector, `midiParser.ts` all-track support, and `SongsScreen` persistent track + stem loading.
+  4. Verify Rust (`cargo test`, `clippy`, `wasm32`, `fretforge-bench`), Vitest, Vite build, Chrome E2E on isolated port `4179` (leaving Ken's `4173` server untouched), live HTTP `:4174` AI server verification, plus screenshots `11` & `12`.
+- Evidence: `evidence/m0-dsp-benchmark.json`, `evidence/e2e-browser-report.json`, `evidence/screenshots/{11-multitrack-import-solo,12-songs-multitrack-freeplay}.png`.
+
+IMPLEMENT
+- `crates/fretforge-dsp/src/chord.rs`, `crates/fretforge-dsp/src/transcribe.rs`: STFT HPSS Wiener masking + median local floor + `MAX_HALF_HZ = 22.0` + `k = 2..=16` harmonic suppression + `TranscribeMode::BassLine = 3` + log-compressed chord chroma; rebuilt `apps/web/public/wasm/fretforge_dsp.wasm` (`111,281` bytes, `[]` imports).
+- `crates/fretforge-bench/src/{synth.rs,main.rs}`: added `synth_drum_loop` and `fixtures/v1/full_band_solo.wav` (`Em->Am->C->G` + drums + guitar solo `[64, 67, 69, 71, 69, 67, 64, 62]`).
+- `.venv/`, `requirements-ai.txt`, `.models/`, `scripts/ai_studio_server.py`, `launch_fretforge.bat`: isolated PyTorch/Demucs (`htdemucs_6s`) + Spotify `Basic Pitch` (`nmp.onnx`) local API server on `127.0.0.1:4174`.
+- `apps/web/src/types/contracts.ts`, `apps/web/src/storage/audioBlobStore.ts`, `apps/web/src/importers/{audioTranscriber.ts,midiParser.ts}`, `apps/web/src/screens/{ImportStudioScreen.tsx,SongsScreen.tsx}`, `apps/web/src/App.tsx`, `apps/web/src/importers/importers.test.ts`: multi-track `SongTrack[]`, engine selector (`wasm` vs `ai`), per-stem IndexedDB persistence across reload, and `Delete` cleanup.
+
+VALIDATE (all re-run after final edit)
+- `cargo test --workspace` -> exit 0 (`7/7` passed).
+- `cargo clippy --workspace --all-targets -- -D warnings` -> exit 0 (`0` warnings).
+- `cargo build --release --target wasm32-unknown-unknown -p fretforge-dsp` -> `111,281` bytes, Node `WebAssembly.Module.imports` = `[]`.
+- `cargo run --release -p fretforge-bench -- --fixtures fixtures/v1 --out evidence/m0-dsp-benchmark.json` -> exit 0, `all_gates_passed: true` (`tuner_48k` 42/42 `0.080c`, `mono_48k` `P=0.9730 R=1.0000 p95=42.67ms`, `negative` `0` credited, `chord_48k` `11/11` `0` FP, `transcribe_suite`: `riff_notes_matched: 8/8`, `chords_matched: 4/4`, `full_band_solo_matched: 6/8`, `full_band_chords_matched: 3/4`, `silence_events: 0`, `noise_events: 0`).
+- `cd apps/web && npm run typecheck` -> exit 0 (`0` errors).
+- `cd apps/web && npm test` -> exit 0 (`3 test files, 19/19 passed`, including `first_riff.wav` starting at `E2=40` & `full_band_solo.wav` lead/chords/bass).
+- `cd apps/web && npm run build` -> exit 0 (`dist/assets/index-DViV-0YF.js 433.57 kB`, `index-ChXKmgGu.css 7.08 kB`).
+- `python scripts/e2e_verify.py` (port `4179`) -> exit 0, `all_passed: true`, `12/12` audits passed (Audit 11 `import_full_band_multitrack_solo`: `lead_count=12`, `chords_count=5`, `has_bass_btn=true`, `songs_tracks_visible=true`, `idb_backing_visible=true` after reload), `0` external requests, `0` console/page errors. Visually inspected `11-multitrack-import-solo.png` & `12-songs-multitrack-freeplay.png` (clean rendering, zero clipping).
+- Live Local AI 6-Stem Studio daemon (`127.0.0.1:4174`, `PID 50708`): `GET /health` (`ok: true`, `htdemucs_6s + basic-pitch-onnx (cpu)`) & `POST /api/separate-and-transcribe` on `full_band_solo.wav` + `GET /api/stems/...` WAV downloads (`full`, `guitar`, `backing_no_guitar`, `bass`, `vocals` each `1,881,644` bytes; tracks `Guitar Lead / Solo (18)`, `Guitar Full (Polyphonic · 18)`, `Rhythm Chords (4)`). Both `:4173` (`PID 49824`) and `:4174` (`PID 50708`) verified `Listen`.
+
+REVIEW
+- All planned Unit 5 requirements `done (evidenced)`; multi-track extraction works offline in Chrome (`WASM HPSS`) and with true neural 6-stem isolation (`htdemucs_6s + Basic Pitch`) when `:4174` runs. GitHub issue writes (`#1`–`#23`) remain external-auth `BLOCKED`.
+
+CLOSE
+- Status: **VERIFIED** for Unit 5 deliverables; Ken's real Suno `.mp3` speaker/guitar test queued in `SESSION-HANDOFF.md`.
+- Suggested commit title: `feat(audio): add multi-track HPSS solo WASM transcriber, local AI 6-stem Demucs+BasicPitch server, and IndexedDB stem persistence`
+
+AAR (Unit 5)
+- Triggers: Vitest `importers.test.ts:156` failed twice (`84` instead of `40` on `first_riff.wav` onset) due to uncapped `±28 cents` frequency tolerance (> half E2 spacing above 2.5 kHz) and `HARMONIC_OFFSETS` stopping at the 9th harmonic; RTX 5070 `sm_120` unsupported in `torch 2.5.1+cu121`.
+- Sustain: Full-stack testing caught the onset harmonic leak via Vitest and proved both offline WASM and live HTTP stem-download contracts end-to-end.
+- Improve approach: Bound high-frequency harmonic search windows in Hz (`MAX_HALF_HZ`) and suppress harmonics algorithmically (`k = 2..=16`) rather than fixed offset tables.
+- Improve tools: Keeping `e2e_verify.py` on `:4179` + `--self-test` & live HTTP stem-download checks on `:4174` prevents integration contract drift (`stems` URL map vs base64).
+- Highest-risk evidenced weakness: `htdemucs_6s` runs on CPU (`~5-6s` per `10s` audio) because PyTorch `2.5.1+cu121` lacks `sm_120` CUDA kernels for RTX 5070 -> Fix: Upgrade `.venv` to a CUDA 12.8+ PyTorch nightly/release build with native `sm_120` kernels when desired for faster long-song AI separation.
+- Lessons banked: Recorded in `BACKLOG.md` & `docs/WORK-LOG.md`.

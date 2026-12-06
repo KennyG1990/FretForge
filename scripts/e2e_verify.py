@@ -4,6 +4,7 @@
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -82,9 +83,11 @@ def main() -> int:
     e2_wav = str((FIXTURES / "e2_open.wav").resolve())
     silence_wav = str((FIXTURES / "silence.wav").resolve())
     riff_wav = str((FIXTURES / "first_riff.wav").resolve())
+    full_band_wav = str((FIXTURES / "full_band_solo.wav").resolve())
     assert os.path.exists(e2_wav), f"Missing fixture {e2_wav}"
     assert os.path.exists(silence_wav), f"Missing fixture {silence_wav}"
     assert os.path.exists(riff_wav), f"Missing fixture {riff_wav}"
+    assert os.path.exists(full_band_wav), f"Missing fixture {full_band_wav}"
 
     # Start vite preview directly via node (no npx proxy delay) and guarantee teardown
     vite_js = str(WEB_DIR / "node_modules" / "vite" / "bin" / "vite.js")
@@ -516,6 +519,72 @@ def main() -> int:
                 "l07_staff_and_fret": l07_staff_and_fret,
                 "explore_visible": explore_visible,
                 "drill_feedback": drill_feedback,
+            }
+
+            # Audit 11: Full-band multi-track WASM separation (Lead Solo + Chords + Bass) + IndexedDB persistence across reload
+            page_imp.click('[data-testid="nav-import"]')
+            page_imp.wait_for_selector('[data-testid="import-tab-audio"]')
+            page_imp.click('[data-testid="import-tab-audio"]')
+            page_imp.set_input_files('[data-testid="import-audio-input"]', full_band_wav)
+            page_imp.select_option('[data-testid="import-engine-select"]', "wasm")
+            page_imp.select_option('[data-testid="import-audio-mode-select"]', "hybrid")
+            page_imp.click('[data-testid="import-audio-run-btn"]')
+            page_imp.wait_for_selector('[data-testid="track-selector"]', timeout=15000)
+
+            has_lead_btn = page_imp.is_visible('[data-testid="track-btn-lead"]')
+            has_chords_btn = page_imp.is_visible('[data-testid="track-btn-chords"]')
+            has_bass_btn = page_imp.is_visible('[data-testid="track-btn-bass"]')
+
+            page_imp.click('[data-testid="track-btn-chords"]')
+            chords_editor_txt = page_imp.text_content('[data-testid="tab-event-editor"]') or ""
+            chords_match = re.search(r"EDITABLE TAB EVENTS \((\d+)\)", chords_editor_txt)
+            chords_count = int(chords_match.group(1)) if chords_match else 0
+
+            page_imp.click('[data-testid="track-btn-lead"]')
+            lead_editor_txt = page_imp.text_content('[data-testid="tab-event-editor"]') or ""
+            lead_match = re.search(r"EDITABLE TAB EVENTS \((\d+)\)", lead_editor_txt)
+            lead_count = int(lead_match.group(1)) if lead_match else 0
+
+            shot11 = str(SHOTS_DIR / "11-multitrack-import-solo.png")
+            page_imp.screenshot(path=shot11, full_page=True)
+            report["screenshots"].append(shot11)
+
+            page_imp.click('[data-testid="import-save-song-btn"]')
+            page_imp.wait_for_selector('[data-testid="songs-screen"]')
+            page_imp.reload(wait_until="networkidle")
+            page_imp.click('[data-testid="nav-songs"]')
+            page_imp.wait_for_selector('[data-testid="songs-screen"]')
+            full_band_card = page_imp.locator('article[data-testid^="song-card-"]', has_text="full_band_solo").first
+            full_band_card.locator('button[data-testid^="song-freeplay-"]').click()
+            page_imp.wait_for_selector('[data-testid="songs-freeplay-view"]')
+            songs_tracks_visible = page_imp.is_visible('[data-testid="songs-track-selector"]')
+            if songs_tracks_visible:
+                page_imp.click('[data-testid="songs-track-btn-chords"]')
+                page_imp.click('[data-testid="songs-track-btn-lead"]')
+            page_imp.wait_for_selector('[data-testid="highway-backing-toggle"]', timeout=8000)
+            idb_backing_visible = page_imp.is_visible('[data-testid="highway-backing-toggle"]')
+
+            shot12 = str(SHOTS_DIR / "12-songs-multitrack-freeplay.png")
+            page_imp.screenshot(path=shot12, full_page=True)
+            report["screenshots"].append(shot12)
+
+            report["audits"]["import_full_band_multitrack_solo"] = {
+                "passed": (
+                    has_lead_btn
+                    and has_chords_btn
+                    and has_bass_btn
+                    and chords_count >= 3
+                    and lead_count >= 6
+                    and songs_tracks_visible
+                    and idb_backing_visible
+                ),
+                "has_lead_btn": has_lead_btn,
+                "has_chords_btn": has_chords_btn,
+                "has_bass_btn": has_bass_btn,
+                "chords_count": chords_count,
+                "lead_count": lead_count,
+                "songs_tracks_visible": songs_tracks_visible,
+                "idb_backing_visible": idb_backing_visible,
             }
 
             browser_imp.close()

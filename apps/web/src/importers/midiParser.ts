@@ -3,6 +3,7 @@ import {
   pitchClassMask,
   type ExpectedEvent,
   type SongDefinition,
+  type SongTrack,
 } from "../types/contracts";
 import { foldToGuitarRange, optimizeFingering } from "./fingeringOptimizer";
 
@@ -169,13 +170,30 @@ export function parseMidiFile(buffer: ArrayBuffer): MidiParseResult {
   return { ok: true, bpm, ppq, tracks, errors: [] };
 }
 
-export function midiTrackToSong(
+export function pickBestMelodicTrackIndex(parsed: MidiParseResult): number {
+  if (parsed.tracks.length === 0) return 0;
+  let bestIdx = parsed.tracks[0].index;
+  let bestScore = -1e9;
+  for (const t of parsed.tracks) {
+    const lowName = t.name.toLowerCase();
+    let score = Math.min(200, t.notes.length) * 0.25;
+    if (/guitar|lead|solo|melody/.test(lowName)) score += 100;
+    if (/bass|drum|perc/.test(lowName)) score -= 60;
+    const avgPitch =
+      t.notes.reduce((s, n) => s + n.midi, 0) / Math.max(1, t.notes.length);
+    if (avgPitch >= 52 && avgPitch <= 76) score += 25;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = t.index;
+    }
+  }
+  return bestIdx;
+}
+
+function buildMidiTrackEvents(
   parsed: MidiParseResult,
-  trackIdx: number,
-  title: string
-): SongDefinition {
-  const track = parsed.tracks.find((t) => t.index === trackIdx) ?? parsed.tracks[0];
-  // Group simultaneous notes within 1/16 beat into chords or single notes
+  track: MidiTrackSummary
+): ExpectedEvent[] {
   const groups: Array<{ startBeat: number; durationBeats: number; midis: number[] }> = [];
   for (const n of track.notes) {
     const startBeat = Math.round((n.tick / parsed.ppq) * 4) / 4;
@@ -191,11 +209,11 @@ export function midiTrackToSong(
   const singleLead = groups.map((g) => foldToGuitarRange(g.midis[0]));
   const positions = optimizeFingering(singleLead);
 
-  const events: ExpectedEvent[] = groups.map((g, i) => {
+  return groups.map((g, i) => {
     const folded = g.midis.map(foldToGuitarRange);
     if (folded.length === 1) {
       return {
-        id: `midi-${i + 1}`,
+        id: `midi-t${track.index}-${i + 1}`,
         label: midiToNoteName(folded[0]),
         kind: "note",
         midiPitches: [folded[0]],
@@ -208,7 +226,7 @@ export function midiTrackToSong(
       };
     }
     return {
-      id: `midi-${i + 1}`,
+      id: `midi-t${track.index}-${i + 1}`,
       label: folded.map(midiToNoteName).slice(0, 3).join("+"),
       kind: "chord",
       chordName: midiToNoteName(folded[0]),
@@ -222,6 +240,26 @@ export function midiTrackToSong(
       timingWindowMs: 320,
     };
   });
+}
+
+export function midiTrackToSong(
+  parsed: MidiParseResult,
+  trackIdx: number,
+  title: string
+): SongDefinition {
+  const track = parsed.tracks.find((t) => t.index === trackIdx) ?? parsed.tracks[0];
+  const songTracks: SongTrack[] = parsed.tracks.map((t) => {
+    const evs = buildMidiTrackEvents(parsed, t);
+    return {
+      id: `midi-${t.index}`,
+      name: `${t.name} (${evs.length})`,
+      role: "midi",
+      events: evs,
+      uncertainCount: 0,
+    };
+  });
+  const active = songTracks.find((st) => st.id === `midi-${track.index}`) ?? songTracks[0];
+  const events = active?.events ?? [];
 
   return {
     id: `imported-midi-${Date.now()}`,
@@ -229,10 +267,12 @@ export function midiTrackToSong(
     artist: "User MIDI Import",
     difficulty: 2,
     bpm: parsed.bpm,
-    styleTag: "MIDI Import",
+    styleTag: songTracks.length > 1 ? `MIDI · ${songTracks.length} tracks` : "MIDI Import",
     description: `Imported MIDI "${track.name}" (${events.length} events at ${parsed.bpm} BPM).`,
     chordNames: [],
     events,
+    tracks: songTracks,
+    activeTrackId: active?.id,
     rightsMetadata: {
       author: "User Imported",
       license: "User-owned / local MIDI import",

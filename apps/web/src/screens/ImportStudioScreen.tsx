@@ -3,12 +3,20 @@ import { TabHighway } from "../components/TabHighway";
 import { downloadTextFile, exportSongToMusicXml } from "../music/notation";
 import { parseAsciiTab } from "../importers/asciiTabParser";
 import {
-  transcribeAudioFile,
+  checkAiStudioHealth,
+  transcribeAudioFileMultiTrackWasm,
+  transcribeAudioFileWithAiStudio,
   type ChannelMixMode,
   type TranscribeModeSetting,
 } from "../importers/audioTranscriber";
-import { midiTrackToSong, parseMidiFile, type MidiParseResult } from "../importers/midiParser";
+import {
+  midiTrackToSong,
+  parseMidiFile,
+  pickBestMelodicTrackIndex,
+  type MidiParseResult,
+} from "../importers/midiParser";
 import { parseMusicXml } from "../importers/musicXmlParser";
+import { saveAudioAsset } from "../storage/audioBlobStore";
 import {
   midiToNoteName,
   STANDARD_OPEN_MIDI,
@@ -24,6 +32,14 @@ D|--------0---2---|
 A|----0-2---------|
 E|--0-------------|`;
 
+const STEM_LABELS: Record<string, string> = {
+  full: "Original Full Song",
+  guitar: "Isolated Guitar Stem",
+  backing_no_guitar: "Backing Track (Guitar Muted)",
+  bass: "Isolated Bass Stem",
+  vocals: "Isolated Vocals Stem",
+};
+
 interface ImportStudioScreenProps {
   a4Hz: number;
   playbackVolume: number;
@@ -33,6 +49,7 @@ interface ImportStudioScreenProps {
 }
 
 type ImportSubTab = "audio" | "ascii" | "score" | "links";
+type AudioEngineChoice = "wasm" | "ai";
 
 export function ImportStudioScreen({
   a4Hz,
@@ -43,13 +60,17 @@ export function ImportStudioScreen({
 }: ImportStudioScreenProps) {
   const [subTab, setSubTab] = useState<ImportSubTab>("audio");
   const [draftSong, setDraftSong] = useState<SongDefinition | null>(null);
-  const [backingBuffer, setBackingBuffer] = useState<AudioBuffer | null>(null);
+  const [stemBuffers, setStemBuffers] = useState<Record<string, AudioBuffer>>({});
+  const [stemBlobs, setStemBlobs] = useState<Record<string, Blob>>({});
+  const [selectedStemKey, setSelectedStemKey] = useState<string>("full");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Audio-to-Tab state
   const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [engineChoice, setEngineChoice] = useState<AudioEngineChoice>("wasm");
+  const [aiHealthNote, setAiHealthNote] = useState<string | null>(null);
   const [channelMix, setChannelMix] = useState<ChannelMixMode>("mono");
   const [transcribeMode, setTranscribeMode] = useState<TranscribeModeSetting>("hybrid");
   const [uncertainCount, setUncertainCount] = useState(0);
@@ -67,6 +88,21 @@ export function ImportStudioScreen({
   // YouTube reference URL (optional side-by-side reference)
   const [youtubeUrl, setYoutubeUrl] = useState("");
 
+  const handleCheckAiStudio = async () => {
+    setAiHealthNote("Checking local AI 6-Stem Studio on 127.0.0.1:4174...");
+    const res = await checkAiStudioHealth();
+    if (res.ok) {
+      setEngineChoice("ai");
+      setAiHealthNote(
+        `AI 6-Stem Studio Ready (${res.engine ?? "htdemucs_6s + Basic Pitch"}). Ready to split stems!`
+      );
+    } else {
+      setAiHealthNote(
+        "AI 6-Stem Studio (127.0.0.1:4174) is not running — use launch_fretforge.bat or run Fast Multi-Track Browser WASM below."
+      );
+    }
+  };
+
   const handleRunAudioTranscribe = async () => {
     if (!audioFile) {
       setErrorMessage("Choose an MP3, WAV, OGG, M4A, or FLAC audio file first.");
@@ -74,20 +110,37 @@ export function ImportStudioScreen({
     }
     setBusy(true);
     setErrorMessage(null);
-    setStatusMessage("Decoding and transcribing full audio offline in Rust WASM...");
+    setStatusMessage(
+      engineChoice === "ai"
+        ? "Separating 6 stems (htdemucs_6s) and transcribing Lead Solo + Chords + Bass locally on CPU — please wait..."
+        : "Decoding and extracting multi-track Lead Solo, Rhythm Chords & Bass offline in Rust WASM..."
+    );
     try {
-      const res = await transcribeAudioFile(audioFile, channelMix, transcribeMode, a4Hz);
-      setBackingBuffer(res.audioBuffer);
+      const res =
+        engineChoice === "ai"
+          ? await transcribeAudioFileWithAiStudio(audioFile)
+          : await transcribeAudioFileMultiTrackWasm(audioFile, channelMix, transcribeMode, a4Hz);
+
+      const nextBuffers = res.stemBuffers ?? (res.audioBuffer ? { full: res.audioBuffer } : {});
+      const nextBlobs = res.stemBlobs ?? {};
+      setStemBuffers(nextBuffers);
+      setStemBlobs(nextBlobs);
+
+      const defaultStem = nextBuffers.guitar ? "guitar" : nextBuffers.full ? "full" : Object.keys(nextBuffers)[0] ?? "full";
+      setSelectedStemKey(defaultStem);
       setUncertainCount(res.uncertainCount);
-      if (res.song.events.length === 0) {
+
+      const totalEvents = res.song.events.length;
+      if (totalEvents === 0 && (res.song.tracks?.length ?? 0) === 0) {
         setDraftSong(null);
         setStatusMessage(
           `Analyzed ${res.durationSec.toFixed(1)}s — no confident pitched guitar notes or chords detected (silence/noise rejected).`
         );
       } else {
         setDraftSong(res.song);
+        const trackSummary = res.song.tracks?.map((t) => t.name).join(" · ") || `${totalEvents} events`;
         setStatusMessage(
-          `Transcribed full ${res.durationSec.toFixed(1)}s track at ~${res.song.bpm} BPM: ${res.song.events.length} events (${res.uncertainCount} uncertain marked with ?).`
+          `Transcribed full ${res.durationSec.toFixed(1)}s track at ~${res.song.bpm} BPM (${res.engineLabel ?? engineChoice}): ${res.song.events.length} events (${res.uncertainCount} uncertain marked with ?). Tracks: ${trackSummary}.`
         );
       }
     } catch (err) {
@@ -98,9 +151,27 @@ export function ImportStudioScreen({
     }
   };
 
+  const handleSelectTrack = (trackId: string) => {
+    setDraftSong((prev) => {
+      if (!prev || !prev.tracks) return prev;
+      const target = prev.tracks.find((t) => t.id === trackId);
+      if (!target) return prev;
+      setUncertainCount(target.uncertainCount ?? 0);
+      if (target.stemKey && stemBuffers[target.stemKey]) {
+        setSelectedStemKey(target.stemKey);
+      }
+      return {
+        ...prev,
+        activeTrackId: target.id,
+        events: target.events,
+      };
+    });
+  };
+
   const handleConvertAscii = () => {
     setErrorMessage(null);
-    setBackingBuffer(null);
+    setStemBuffers({});
+    setStemBlobs({});
     setUncertainCount(0);
     const res = parseAsciiTab(asciiText, asciiTitle, asciiBpm);
     if (!res.ok || !res.song) {
@@ -119,7 +190,8 @@ export function ImportStudioScreen({
     if (!file) return;
     setErrorMessage(null);
     setStatusMessage(null);
-    setBackingBuffer(null);
+    setStemBuffers({});
+    setStemBlobs({});
     setUncertainCount(0);
     const lower = file.name.toLowerCase();
 
@@ -134,12 +206,12 @@ export function ImportStudioScreen({
       }
       setMidiParsed(parsed);
       setMidiFileName(file.name.replace(/\.[^.]+$/, ""));
-      const firstIdx = parsed.tracks[0].index;
-      setSelectedTrackIdx(firstIdx);
-      const song = midiTrackToSong(parsed, firstIdx, file.name.replace(/\.[^.]+$/, ""));
+      const bestIdx = pickBestMelodicTrackIndex(parsed);
+      setSelectedTrackIdx(bestIdx);
+      const song = midiTrackToSong(parsed, bestIdx, file.name.replace(/\.[^.]+$/, ""));
       setDraftSong(song);
       setStatusMessage(
-        `Loaded MIDI "${file.name}" (${parsed.tracks.length} track(s), ${song.events.length} events at ${song.bpm} BPM).`
+        `Loaded MIDI "${file.name}" (${parsed.tracks.length} pitched track(s), defaulted to melodic track: ${song.events.length} events at ${song.bpm} BPM). Switch tracks below anytime!`
       );
       return;
     }
@@ -171,6 +243,15 @@ export function ImportStudioScreen({
     setStatusMessage(`Switched to track ${idx + 1} (${song.events.length} events).`);
   };
 
+  const syncTracksAfterEdit = (prev: SongDefinition, nextEvents: ExpectedEvent[]): SongDefinition => {
+    const nextTracks = prev.tracks?.map((t) =>
+      t.id === (prev.activeTrackId ?? prev.tracks?.[0]?.id)
+        ? { ...t, events: nextEvents }
+        : t
+    );
+    return { ...prev, events: nextEvents, tracks: nextTracks };
+  };
+
   const updateEvent = (idx: number, patch: Partial<ExpectedEvent>) => {
     setDraftSong((prev) => {
       if (!prev) return prev;
@@ -185,14 +266,17 @@ export function ImportStudioScreen({
         return merged;
       });
       nextEvents.sort((a, b) => a.startBeat - b.startBeat);
-      return { ...prev, events: nextEvents };
+      return syncTracksAfterEdit(prev, nextEvents);
     });
   };
 
   const removeEvent = (idx: number) => {
     setDraftSong((prev) => {
       if (!prev) return prev;
-      return { ...prev, events: prev.events.filter((_, i) => i !== idx) };
+      return syncTracksAfterEdit(
+        prev,
+        prev.events.filter((_, i) => i !== idx)
+      );
     });
   };
 
@@ -215,7 +299,7 @@ export function ImportStudioScreen({
         pitchToleranceCents: 50,
         timingWindowMs: 260,
       };
-      return { ...prev, events: [...prev.events, next] };
+      return syncTracksAfterEdit(prev, [...prev.events, next]);
     });
   };
 
@@ -233,25 +317,35 @@ export function ImportStudioScreen({
     }
   };
 
-  const handleSaveSong = () => {
+  const handleSaveSong = async () => {
     if (!draftSong || draftSong.events.length === 0) return;
+    let audioAssetId = draftSong.audioAssetId;
+    if (Object.keys(stemBlobs).length > 0) {
+      audioAssetId = `audio-${Date.now()}`;
+      await saveAudioAsset(audioAssetId, stemBlobs);
+    }
     const cleanYt = youtubeUrl.trim();
     const toSave: SongDefinition = {
       ...draftSong,
+      audioAssetId,
+      availableStems: Object.keys(stemBlobs).length > 0 ? Object.keys(stemBlobs) : draftSong.availableStems,
       youtubeReferenceUrl: cleanYt || draftSong.youtubeReferenceUrl,
     };
     onSaveSong(toSave);
-    setStatusMessage(`Saved "${toSave.title}" to My Songs! Redirecting to Songs library...`);
+    setStatusMessage(`Saved "${toSave.title}" (tracks + local audio) to My Songs!`);
     onGoToSongs();
   };
+
+  const activeBackingBuffer =
+    stemBuffers[selectedStemKey] ?? stemBuffers.full ?? Object.values(stemBuffers)[0] ?? null;
 
   return (
     <section style={{ display: "flex", flexDirection: "column", gap: 14 }} data-testid="import-studio-screen">
       <div className="ff-panel">
-        <span className="ff-tag">FF-15 SONG & TAB IMPORT STUDIO · 100% OFFLINE & FREE</span>
-        <h2>Turn Any Song or Tab Into Audible Practice</h2>
+        <span className="ff-tag">FF-15 MULTI-TRACK SONG & TAB IMPORT STUDIO · 100% LOCAL & FREE</span>
+        <h2>Separate Stems & Turn Any Song Into Playable Multi-Track Tab</h2>
         <p className="ff-muted">
-          Upload full-length local audio (MP3, WAV, OGG, M4A, FLAC — ideal for Suno songs with zero length limits), paste ASCII guitar tabs, or import MIDI / MusicXML.
+          Upload full-length local audio (MP3, WAV, OGG, M4A, FLAC — ideal for Suno tracks), extract Lead Guitar / Solo, Rhythm Chords, and Bass separately, or import ASCII Tab / MIDI / MusicXML.
         </p>
 
         <div className="ff-row" role="tablist" aria-label="Import source">
@@ -261,7 +355,7 @@ export function ImportStudioScreen({
             onClick={() => setSubTab("audio")}
             data-testid="import-tab-audio"
           >
-            Audio Song → Tab
+            Audio Song → Multi-Track Tab
           </button>
           <button
             type="button"
@@ -290,10 +384,22 @@ export function ImportStudioScreen({
         </div>
       </div>
 
-      {/* Sub-tab 1: Local Audio Upload -> Full-Song Rust WASM Transcriber */}
+      {/* Sub-tab 1: Local Audio Upload -> Multi-Track Transcriber */}
       {subTab === "audio" && (
         <div className="ff-panel" data-testid="import-audio-panel">
-          <span className="ff-tag">FULL-LENGTH AUDIO TRANSCRIPTION (NO PAYWALL CAP)</span>
+          <div className="ff-between">
+            <span className="ff-tag">FULL-LENGTH AUDIO SEPARATION & TAB EXTRACTION</span>
+            <button
+              type="button"
+              onClick={() => void handleCheckAiStudio()}
+              data-testid="import-check-ai-btn"
+            >
+              Check Local AI 6-Stem Studio (:4174)
+            </button>
+          </div>
+
+          {aiHealthNote && <p className="ff-notice">{aiHealthNote}</p>}
+
           <div className="ff-grid">
             <div className="ff-tile">
               <label htmlFor="audio-file-input">Song File (.mp3, .wav, .ogg, .flac, .m4a)</label>
@@ -306,37 +412,59 @@ export function ImportStudioScreen({
                   const f = e.target.files?.[0] ?? null;
                   setAudioFile(f);
                   setErrorMessage(null);
-                  setStatusMessage(f ? `Ready to transcribe "${f.name}".` : null);
+                  setStatusMessage(f ? `Ready to separate and transcribe "${f.name}".` : null);
                 }}
               />
             </div>
 
             <div className="ff-tile">
-              <label htmlFor="audio-mix-select">Channel Isolation</label>
+              <label htmlFor="audio-engine-select">Separation Engine</label>
               <select
-                id="audio-mix-select"
-                value={channelMix}
-                onChange={(e) => setChannelMix(e.target.value as ChannelMixMode)}
+                id="audio-engine-select"
+                value={engineChoice}
+                onChange={(e) => setEngineChoice(e.target.value as AudioEngineChoice)}
+                data-testid="import-engine-select"
               >
-                <option value="mono">Full Mono Mix (Guitar / Simple)</option>
-                <option value="sides">Stereo Sides (L - R · reduces center vocals/kick in Suno mixes)</option>
+                <option value="wasm">Fast Multi-Track WASM (Instant Offline · Lead Solo + Chords + Bass)</option>
+                <option value="ai">Local AI 6-Stem Studio (htdemucs_6s + Basic Pitch · True Guitar Stem)</option>
               </select>
             </div>
 
-            <div className="ff-tile">
-              <label htmlFor="audio-mode-select">Transcription Mode</label>
-              <select
-                id="audio-mode-select"
-                value={transcribeMode}
-                onChange={(e) => setTranscribeMode(e.target.value as TranscribeModeSetting)}
-                data-testid="import-audio-mode-select"
-              >
-                <option value="hybrid">Hybrid (Chords + Lead)</option>
-                <option value="notes">Single-Note Riff / Lead</option>
-                <option value="chords">Chords Only</option>
-              </select>
-            </div>
+            {engineChoice === "wasm" && (
+              <>
+                <div className="ff-tile">
+                  <label htmlFor="audio-mix-select">Channel Isolation</label>
+                  <select
+                    id="audio-mix-select"
+                    value={channelMix}
+                    onChange={(e) => setChannelMix(e.target.value as ChannelMixMode)}
+                  >
+                    <option value="mono">Full Stereo Mix</option>
+                    <option value="sides">Stereo Sides (L - R · cuts center drums/vocals)</option>
+                  </select>
+                </div>
+
+                <div className="ff-tile">
+                  <label htmlFor="audio-mode-select">Default Track Focus</label>
+                  <select
+                    id="audio-mode-select"
+                    value={transcribeMode}
+                    onChange={(e) => setTranscribeMode(e.target.value as TranscribeModeSetting)}
+                    data-testid="import-audio-mode-select"
+                  >
+                    <option value="hybrid">All Tracks (Default Lead Guitar / Solo)</option>
+                    <option value="notes">Lead Guitar / Solo Only</option>
+                    <option value="chords">Rhythm Chords</option>
+                    <option value="bass">Bass Line</option>
+                  </select>
+                </div>
+              </>
+            )}
           </div>
+
+          <p className="ff-muted">
+            Tip: For dense full-band Suno tracks (drums + vocals + guitar solo), select <strong>Local AI 6-Stem Studio</strong> to isolate the actual guitar audio stem first, or use <strong>Fast Multi-Track WASM</strong> and switch between the extracted <strong>Lead Guitar / Solo</strong> and <strong>Rhythm Chords</strong> tabs below.
+          </p>
 
           <div className="ff-row">
             <button
@@ -346,11 +474,14 @@ export function ImportStudioScreen({
               onClick={() => void handleRunAudioTranscribe()}
               data-testid="import-audio-run-btn"
             >
-              {busy ? "Transcribing..." : "Transcribe Full Song (Free Offline)"}
+              {busy
+                ? engineChoice === "ai"
+                  ? "Separating 6 Stems Locally..."
+                  : "Transcribing Multi-Track..."
+                : engineChoice === "ai"
+                ? "Separate Stems & Transcribe (Local AI)"
+                : "Transcribe Multi-Track (Free Offline)"}
             </button>
-            <small className="ff-muted">
-              Runs locally via Rust WASM; ambiguous notes/chords are tagged `?` for manual verification.
-            </small>
           </div>
         </div>
       )}
@@ -436,7 +567,7 @@ export function ImportStudioScreen({
             )}
           </div>
           <p className="ff-muted">
-            MIDI and MusicXML scores parse directly into guitar strings and frets via dynamic-programming neck optimization (or exact MusicXML &lt;technical&gt; tags when present).
+            MIDI and MusicXML scores parse every pitched track into selectable guitar strings and frets via dynamic-programming neck optimization.
           </p>
         </div>
       )}
@@ -447,7 +578,7 @@ export function ImportStudioScreen({
           <span className="ff-tag">YOUTUBE & SPOTIFY STREAMING BOUNDARIES</span>
           <h3>Why Audio Scraping Is Excluded & How To Use Links Safely</h3>
           <p className="ff-notice">
-            <strong>Spotify</strong> uses Widevine DRM encryption, and automated <strong>YouTube</strong> stream extraction violates Terms of Service and breaks offline reliability. For songs you created (like Suno) or own locally, export/save the MP3 or WAV and drop it into <strong>Audio Song → Tab</strong> above — zero length limits and zero cost.
+            <strong>Spotify</strong> uses Widevine DRM encryption, and automated <strong>YouTube</strong> stream extraction violates Terms of Service and breaks offline reliability. For songs you created (like Suno) or own locally, export/save the MP3 or WAV and drop it into <strong>Audio Song → Multi-Track Tab</strong> above — zero length limits and zero cost.
           </p>
           <label className="ff-row">
             <span>Optional YouTube Reference URL (stored locally with your saved song)</span>
@@ -473,7 +604,7 @@ export function ImportStudioScreen({
         </p>
       )}
 
-      {/* Audible Live Preview + Interactive Editor */}
+      {/* Multi-Track Selector + Stem Audio Selector + Audible Live Preview + Editor */}
       {draftSong && (
         <>
           <div className="ff-panel">
@@ -517,13 +648,53 @@ export function ImportStudioScreen({
                   type="button"
                   className="primary"
                   disabled={draftSong.events.length === 0}
-                  onClick={handleSaveSong}
+                  onClick={() => void handleSaveSong()}
                   data-testid="import-save-song-btn"
                 >
                   Save to My Songs
                 </button>
               </div>
             </div>
+
+            {draftSong.tracks && draftSong.tracks.length > 0 && (
+              <div className="ff-between" data-testid="track-selector">
+                <div className="ff-row" role="tablist" aria-label="Separated instrument tracks">
+                  <span className="ff-tag">TRACKS:</span>
+                  {draftSong.tracks.map((tr) => {
+                    const isActive = (draftSong.activeTrackId ?? draftSong.tracks?.[0]?.id) === tr.id;
+                    return (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        className={isActive ? "active" : ""}
+                        onClick={() => handleSelectTrack(tr.id)}
+                        data-testid={`track-btn-${tr.id}`}
+                      >
+                        {tr.name}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {Object.keys(stemBuffers).length > 1 && (
+                  <label className="ff-row">
+                    <span>Play Audio Stem</span>
+                    <select
+                      value={selectedStemKey}
+                      onChange={(e) => setSelectedStemKey(e.target.value)}
+                      data-testid="stem-audio-select"
+                    >
+                      {Object.keys(stemBuffers).map((k) => (
+                        <option key={k} value={k}>
+                          {STEM_LABELS[k] ?? k}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
+
             {uncertainCount > 0 && (
               <small className="ff-muted">
                 {uncertainCount} event(s) marked with amber ? had lower transcription confidence — click any note below to fix string/fret/beat.
@@ -536,7 +707,7 @@ export function ImportStudioScreen({
             bpm={draftSong.bpm}
             countInBeats={2}
             assessmentsById={{}}
-            backingAudioBuffer={backingBuffer}
+            backingAudioBuffer={activeBackingBuffer}
             defaultGuideSound={true}
             defaultViewMode="both"
             volume={playbackVolume}

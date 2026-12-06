@@ -52,5 +52,17 @@ Append dated updates after each meaningful work session. Record completed action
 - Verification results (re-run after final CSS refinement on isolated E2E port `4179`, leaving Ken's `4173` server untouched):
   - `npm run typecheck` (`0` errors), `npm test` (`3 test files, 18/18 passed`), `npm run build` (`422.70 kB` JS bundle, `7.08 kB` CSS).
   - `python scripts/e2e_verify.py` -> `all_passed: true` (`11/11` audits including `songs_volume_speed_notation` & `learn_musical_notation_trainer`, `0` external requests, `0` console/page errors; `evidence/e2e-browser-report.json`); visually inspected `04, 05, 09, 10` confirming clean single-row `844x390` landscape layout.
-- Pushed Unit 4 commit cleanly to `origin/main`.
+- Pushed Unit 4 commit (`853456b`) cleanly to `origin/main`.
 - **Next:** Hard-refresh `http://127.0.0.1:4173` (`Ctrl+F5`) to pick up the updated `apps/web/dist` bundle, test Songs/Notation/Trainer & Suno `.mp3` upload, and run the 1-line `gh auth login` + `bootstrap.py` + `sync_github_tracker.py --close-ops01` command.
+
+## 2026-12-06 — Unit 5 (Multi-Track Audio-to-Tab: WASM HPSS Solo/Chords/Bass + Local AI 6-Stem Demucs & Basic Pitch + IndexedDB Stems)
+- User reported that importing a dense full-band song with a guitar solo showed only rhythm/wrong notes and did not separate tracks.
+- Reproduced & fixed both causes:
+  1. Replaced monophonic live-mic YIN inside `crates/fretforge-dsp/src/transcribe.rs` with STFT HPSS Wiener masking + median local whitening + `MAX_HALF_HZ = 22.0` + generalized `k = 2..=16` overtone suppression + `TranscribeMode::BassLine` + log-compressed chord chroma; shared FFT helpers in `chord.rs`; added `full_band_solo.wav` stress fixture in `crates/fretforge-bench`.
+  2. Set up isolated `.venv` + cached `.models/` (`htdemucs_6s` + Spotify `Basic Pitch` `nmp.onnx`) and `scripts/ai_studio_server.py` (`127.0.0.1:4174`, CPU fallback verified for RTX 5070 `sm_120`), wired into `launch_fretforge.bat`.
+  3. Added `SongTrack[]` multi-track data model (`contracts.ts`), IndexedDB `audioBlobStore.ts`, engine switcher (`Fast Multi-Track WASM` vs `Local AI 6-Stem Studio`), track pills + stem audio selector (`ImportStudioScreen.tsx`, `SongsScreen.tsx`, `midiParser.ts`), and `Delete` cleanup (`App.tsx`).
+- Verification results (re-run after final edit, leaving Ken's `:4173` server untouched):
+  - `cargo test --workspace` (`7/7`), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `wasm32` (`111,281 bytes`, `imports: []`), `fretforge-bench` (`all_gates_passed: true`, `riff_notes_matched: 8/8`, `chords_matched: 4/4`, `full_band_solo_matched: 6/8`, `full_band_chords_matched: 3/4`, `0` silence/noise).
+  - `npm run typecheck` (`0` errors), `npm test` (`3 test files, 19/19 passed` including `first_riff.wav` & `full_band_solo.wav`), `npm run build` (`433.57 kB` JS, `7.08 kB` CSS).
+  - `python scripts/e2e_verify.py` (`12/12` audits `all_passed: true`, `0` external requests, `0` console/page errors; Audit 11 verified multi-track UI + IndexedDB stem reload; inspected screenshots `11` & `12`).
+  - Live AI 6-Stem HTTP daemon (`127.0.0.1:4174`, `PID 50708`): verified `GET /health`, `POST /api/separate-and-transcribe` on `full_band_solo.wav`, and `GET /api/stems/...` WAV downloads (`full`, `guitar`, `backing_no_guitar`, `bass`, `vocals`).

@@ -39,7 +39,7 @@
     },
     "import_audio_wav_to_tab": {
       "passed": true,
-      "status_msg": "Transcribed full 5.7s track at ~90 BPM: 8 events (0 uncertain marked with ?).",
+      "status_msg": "Transcribed full 5.7s track at ~90 BPM (Offline Rust WASM (HPSS Multi-Track)): 8 events (0 uncertain marked with ?). Tracks: Lead Guitar / Solo (8) \u00b7 Rhythm Chords (5) \u00b7 Bass Line (7).",
       "backing_toggle_visible": true,
       "persisted_in_songs": true
     },
@@ -67,6 +67,16 @@
       "explore_visible": true,
       "drill_feedback": "\u2713 Correct! E2 (E string, fret 0) \u2014 Space below 3rd ledger line (Open low E string)."
     },
+    "import_full_band_multitrack_solo": {
+      "passed": true,
+      "has_lead_btn": true,
+      "has_chords_btn": true,
+      "has_bass_btn": true,
+      "chords_count": 5,
+      "lead_count": 12,
+      "songs_tracks_visible": true,
+      "idb_backing_visible": true
+    },
     "offline_zero_errors": {
       "passed": true,
       "external_count": 0,
@@ -84,7 +94,9 @@
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\07-import-audio-to-tab.png",
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\08-import-ascii-tab-editor.png",
     "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\09-songs-notation-controls.png",
-    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\10-notation-trainer.png"
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\10-notation-trainer.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\11-multitrack-import-solo.png",
+    "G:\\F-rescue-2026-09-26\\DEV_ENV\\projects\\FretForge\\evidence\\screenshots\\12-songs-multitrack-freeplay.png"
   ],
   "external_requests": [],
   "console_errors": [],

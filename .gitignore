@@ -1,6 +1,9 @@
 /target/
 apps/web/node_modules/
 apps/web/dist/
+.venv/
+.models/
+.tmp_stems/
 **/__pycache__/
 *.pyc
 *.log

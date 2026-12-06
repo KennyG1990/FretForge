@@ -185,6 +185,24 @@ export interface ChordDefinition {
   tips: string;
 }
 
+export type TrackRole =
+  | "lead"
+  | "poly_guitar"
+  | "chords"
+  | "bass"
+  | "vocals"
+  | "other"
+  | "midi";
+
+export interface SongTrack {
+  id: string;
+  name: string;
+  role: TrackRole;
+  events: ExpectedEvent[];
+  uncertainCount?: number;
+  stemKey?: string;
+}
+
 export interface SongDefinition {
   id: string;
   title: string;
@@ -196,6 +214,10 @@ export interface SongDefinition {
   description: string;
   chordNames: string[];
   events: ExpectedEvent[];
+  tracks?: SongTrack[];
+  activeTrackId?: string;
+  audioAssetId?: string;
+  availableStems?: string[];
   rightsMetadata: RightsMetadata;
   youtubeReferenceUrl?: string;
 }

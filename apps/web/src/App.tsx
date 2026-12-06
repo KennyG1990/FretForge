@@ -11,6 +11,7 @@ import { OnboardingView } from "./screens/OnboardingView";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { SongsScreen } from "./screens/SongsScreen";
 import { ToolsScreen, type ToolsSubTab } from "./screens/ToolsScreen";
+import { deleteAudioAsset } from "./storage/audioBlobStore";
 import {
   loadProfileState,
   recordLessonSession,
@@ -233,10 +234,16 @@ export function App() {
             setActiveLesson({ lesson, checkpoint: null })
           }
           onDeleteCustomSong={(songId) =>
-            setProfile((prev) => ({
-              ...prev,
-              customSongs: prev.customSongs.filter((s) => s.id !== songId),
-            }))
+            setProfile((prev) => {
+              const victim = prev.customSongs.find((s) => s.id === songId);
+              if (victim?.audioAssetId) {
+                void deleteAudioAsset(victim.audioAssetId);
+              }
+              return {
+                ...prev,
+                customSongs: prev.customSongs.filter((s) => s.id !== songId),
+              };
+            })
           }
           onOpenImport={() => setScreen("import")}
         />
