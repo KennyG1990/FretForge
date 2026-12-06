@@ -8,11 +8,11 @@
 - Validation strategy & quantitative gates: [docs/VALIDATION.md](docs/VALIDATION.md)
 - Roadmap & release gates (`M0`..`M3`): [docs/ROADMAP.md](docs/ROADMAP.md)
 
-## Planning, Ledger, and Handoff Paths
-- Active task records & bounded plans: [BACKLOG.md](BACKLOG.md)
+## Planning, Ledger, and Segmented Spec Paths
+- Segmented per-task spec index: [docs/specs/INDEX.md](docs/specs/INDEX.md) (all new work uses individual bounded files under `docs/specs/<slug>.md`; do NOT append to monolithic `BACKLOG.md` or `SESSION-HANDOFF.md`)
 - Capability map (delta-updated): [CAPABILITY-MAP.md](CAPABILITY-MAP.md)
-- Session work log (dated append): [docs/WORK-LOG.md](docs/WORK-LOG.md)
-- Operator working-state transfer & morning test script: [SESSION-HANDOFF.md](SESSION-HANDOFF.md)
+- Session work log (concise dated summary): [docs/WORK-LOG.md](docs/WORK-LOG.md)
+- Frozen legacy records (historical reference only, deprecated 2026-12-06): `BACKLOG.md`, `SESSION-HANDOFF.md`
 
 ## Build, Lint, Typecheck, Test, and Packaging Commands
 - Rust DSP tests: `cargo test --workspace`

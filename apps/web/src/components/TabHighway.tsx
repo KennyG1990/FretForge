@@ -504,7 +504,8 @@ export function TabHighway({
             {/* Events (click any event to hear it!) */}
             {events.map((ev) => {
               const x = playLineX + (ev.startBeat - currentBeat) * pxPerBeat;
-              if (x < 64 || x > 756) return null;
+              const xEnd = playLineX + (ev.startBeat + ev.durationBeats - currentBeat) * pxPerBeat;
+              if (xEnd < 64 || x > 756) return null;
               const laneIdx = TAB_LANES.findIndex((l) => l.stringIndex === ev.stringIndex);
               const y = 52 + Math.max(0, laneIdx) * 32;
               const assess = assessmentsById[ev.id];
@@ -516,6 +517,10 @@ export function TabHighway({
                   : assess?.status === "uncertain"
                   ? "#fbbf24"
                   : "#f8fafc";
+              const isHeldNow = currentBeat >= ev.startBeat && currentBeat <= ev.startBeat + ev.durationBeats;
+              const susX1 = Math.max(56, x);
+              const susX2 = Math.min(764, xEnd);
+              const showPill = x >= 64 && x <= 756;
 
               return (
                 <g
@@ -524,7 +529,19 @@ export function TabHighway({
                   style={{ cursor: "pointer" }}
                   data-testid={`tab-event-${ev.id}`}
                 >
-                  {ev.kind === "chord" && (
+                  {ev.durationBeats > 0.35 && susX2 > susX1 + 4 && (
+                    <rect
+                      x={susX1}
+                      y={y - 6}
+                      width={susX2 - susX1}
+                      height={12}
+                      rx={6}
+                      fill={isHeldNow ? "#2dd4bf" : "#94a3b8"}
+                      fillOpacity={isHeldNow ? 0.55 : 0.38}
+                      data-testid={`tab-sustain-${ev.id}`}
+                    />
+                  )}
+                  {showPill && ev.kind === "chord" && (
                     <rect
                       x={x - 20}
                       y={44}
@@ -537,31 +554,35 @@ export function TabHighway({
                       strokeWidth={2}
                     />
                   )}
-                  <rect
-                    x={x - 17}
-                    y={y - 14}
-                    width={34}
-                    height={28}
-                    rx={7}
-                    fill={fill}
-                    stroke={ev.uncertain ? "#fbbf24" : undefined}
-                    strokeWidth={ev.uncertain ? 2.5 : undefined}
-                    strokeDasharray={ev.uncertain ? "3 2" : undefined}
-                  />
-                  <text
-                    x={x}
-                    y={y + 5}
-                    fill="#111827"
-                    fontSize={15}
-                    fontWeight={800}
-                    textAnchor="middle"
-                  >
-                    {ev.kind === "chord" ? ev.chordName ?? "Ch" : ev.fret}
-                  </text>
-                  {ev.uncertain && (
-                    <text x={x + 15} y={y - 11} fill="#fbbf24" fontSize={11} fontWeight={800}>
-                      ?
-                    </text>
+                  {showPill && (
+                    <>
+                      <rect
+                        x={x - 17}
+                        y={y - 14}
+                        width={34}
+                        height={28}
+                        rx={7}
+                        fill={fill}
+                        stroke={ev.uncertain ? "#fbbf24" : undefined}
+                        strokeWidth={ev.uncertain ? 2.5 : undefined}
+                        strokeDasharray={ev.uncertain ? "3 2" : undefined}
+                      />
+                      <text
+                        x={x}
+                        y={y + 5}
+                        fill="#111827"
+                        fontSize={15}
+                        fontWeight={800}
+                        textAnchor="middle"
+                      >
+                        {ev.kind === "chord" ? ev.chordName ?? "Ch" : ev.fret}
+                      </text>
+                      {ev.uncertain && (
+                        <text x={x + 15} y={y - 11} fill="#fbbf24" fontSize={11} fontWeight={800}>
+                          ?
+                        </text>
+                      )}
+                    </>
                   )}
                 </g>
               );

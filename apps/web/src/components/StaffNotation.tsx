@@ -335,7 +335,8 @@ export function StaffNotation(props: StaffNotationProps) {
         {/* Scrolling Notes & Chords */}
         {props.events.map((ev) => {
           const x = playLineX + (ev.startBeat - props.currentBeat) * pxPerBeat;
-          if (x < 96 || x > 756) return null;
+          const xEnd = playLineX + (ev.startBeat + ev.durationBeats - props.currentBeat) * pxPerBeat;
+          if (xEnd < 96 || x > 756) return null;
           const assess = props.assessmentsById[ev.id];
           const fill =
             assess?.status === "correct"
@@ -345,14 +346,36 @@ export function StaffNotation(props: StaffNotationProps) {
               : assess?.status === "uncertain" || ev.uncertain
               ? "#fbbf24"
               : "#f8fafc";
+          const firstStep = ev.midiPitches.length > 0 ? midiToStaffNote(ev.midiPitches[0]).staffStep : 4;
+          const sy = yForStep(firstStep);
+          const susX1 = Math.max(96, x);
+          const susX2 = Math.min(756, xEnd);
+          const isHeld = props.currentBeat >= ev.startBeat && props.currentBeat <= ev.startBeat + ev.durationBeats;
 
-          return renderStaffColumn(x, ev.midiPitches, ev.durationBeats, fill, {
-            keyPrefix: ev.id,
-            chordName: chordCaptionsSeen.get(ev.id),
-            uncertain: ev.uncertain,
-            onClick: props.onClickEvent ? () => props.onClickEvent?.(ev) : undefined,
-            testId: `staff-note-${ev.id}`,
-          });
+          return (
+            <g key={`wrap-${ev.id}`}>
+              {ev.durationBeats >= 1.25 && susX2 > susX1 + 4 && (
+                <rect
+                  x={susX1}
+                  y={sy - 3}
+                  width={susX2 - susX1}
+                  height={6}
+                  rx={3}
+                  fill={isHeld ? "#2dd4bf" : "#94a3b8"}
+                  fillOpacity={isHeld ? 0.52 : 0.34}
+                  data-testid={`staff-sustain-${ev.id}`}
+                />
+              )}
+              {x >= 96 && x <= 756 &&
+                renderStaffColumn(x, ev.midiPitches, ev.durationBeats, fill, {
+                  keyPrefix: ev.id,
+                  chordName: chordCaptionsSeen.get(ev.id),
+                  uncertain: ev.uncertain,
+                  onClick: props.onClickEvent ? () => props.onClickEvent?.(ev) : undefined,
+                  testId: `staff-note-${ev.id}`,
+                })}
+            </g>
+          );
         })}
 
         {/* Teal PLAY LINE */}

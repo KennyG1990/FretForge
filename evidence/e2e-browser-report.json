@@ -39,7 +39,7 @@
     },
     "import_audio_wav_to_tab": {
       "passed": true,
-      "status_msg": "Transcribed full 5.7s track at ~90 BPM (Offline Rust WASM (HPSS Multi-Track)): 8 events (0 uncertain marked with ?). Tracks: Lead Guitar / Solo (8) \u00b7 Rhythm Chords (5) \u00b7 Bass Line (7).",
+      "status_msg": "Transcribed full 5.7s track at ~90 BPM (Offline Rust WASM (HPSS Multi-Track) \u00b7 Passes: 1 \u00b7 Coverage: 100%): 8 events (0 uncertain marked with ?). Tracks: Lead Guitar / Solo (8) \u00b7 Rhythm Chords (5) \u00b7 Bass Line (7).",
       "backing_toggle_visible": true,
       "persisted_in_songs": true
     },
@@ -69,6 +69,8 @@
     },
     "import_full_band_multitrack_solo": {
       "passed": true,
+      "has_passes_status": true,
+      "sustain_bar_visible": true,
       "has_lead_btn": true,
       "has_chords_btn": true,
       "has_bass_btn": true,

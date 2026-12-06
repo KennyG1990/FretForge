@@ -35,6 +35,7 @@ E|--0-------------|`;
 const STEM_LABELS: Record<string, string> = {
   full: "Original Full Song",
   guitar: "Isolated Guitar Stem",
+  guitar_plus_other: "Guitar + Lead Residual (Guitar + Other)",
   backing_no_guitar: "Backing Track (Guitar Muted)",
   bass: "Isolated Bass Stem",
   vocals: "Isolated Vocals Stem",
@@ -70,6 +71,7 @@ export function ImportStudioScreen({
   // Audio-to-Tab state
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [engineChoice, setEngineChoice] = useState<AudioEngineChoice>("wasm");
+  const [passes, setPasses] = useState<number>(1);
   const [aiHealthNote, setAiHealthNote] = useState<string | null>(null);
   const [channelMix, setChannelMix] = useState<ChannelMixMode>("mono");
   const [transcribeMode, setTranscribeMode] = useState<TranscribeModeSetting>("hybrid");
@@ -93,6 +95,7 @@ export function ImportStudioScreen({
     const res = await checkAiStudioHealth();
     if (res.ok) {
       setEngineChoice("ai");
+      setPasses((p) => (p === 1 ? 2 : p));
       setAiHealthNote(
         `AI 6-Stem Studio Ready (${res.engine ?? "htdemucs_6s + Basic Pitch"}). Ready to split stems!`
       );
@@ -112,14 +115,20 @@ export function ImportStudioScreen({
     setErrorMessage(null);
     setStatusMessage(
       engineChoice === "ai"
-        ? "Separating 6 stems (htdemucs_6s) and transcribing Lead Solo + Chords + Bass locally on CPU — please wait..."
-        : "Decoding and extracting multi-track Lead Solo, Rhythm Chords & Bass offline in Rust WASM..."
+        ? `Running ${passes} accuracy pass(es): Demucs 6-stem isolation + per-section gap recovery on CPU — please wait...`
+        : `Running ${passes} pass(es): extracting Lead Solo, Rhythm Chords & Bass offline in Rust WASM...`
     );
     try {
       const res =
         engineChoice === "ai"
-          ? await transcribeAudioFileWithAiStudio(audioFile)
-          : await transcribeAudioFileMultiTrackWasm(audioFile, channelMix, transcribeMode, a4Hz);
+          ? await transcribeAudioFileWithAiStudio(audioFile, passes)
+          : await transcribeAudioFileMultiTrackWasm(
+              audioFile,
+              channelMix,
+              transcribeMode,
+              a4Hz,
+              passes
+            );
 
       const nextBuffers = res.stemBuffers ?? (res.audioBuffer ? { full: res.audioBuffer } : {});
       const nextBlobs = res.stemBlobs ?? {};
@@ -139,8 +148,11 @@ export function ImportStudioScreen({
       } else {
         setDraftSong(res.song);
         const trackSummary = res.song.tracks?.map((t) => t.name).join(" · ") || `${totalEvents} events`;
+        const usedPasses = res.passes ?? passes;
+        const recovered = res.recoveredGapNotes ?? 0;
+        const covNote = res.coveragePct !== undefined ? ` · Coverage: ${res.coveragePct}%` : "";
         setStatusMessage(
-          `Transcribed full ${res.durationSec.toFixed(1)}s track at ~${res.song.bpm} BPM (${res.engineLabel ?? engineChoice}): ${res.song.events.length} events (${res.uncertainCount} uncertain marked with ?). Tracks: ${trackSummary}.`
+          `Transcribed full ${res.durationSec.toFixed(1)}s track at ~${res.song.bpm} BPM (${res.engineLabel ?? engineChoice} · Passes: ${usedPasses}${recovered > 0 ? ` · Recovered gap notes: +${recovered}` : ""}${covNote}): ${res.song.events.length} events (${res.uncertainCount} uncertain marked with ?). Tracks: ${trackSummary}.`
         );
       }
     } catch (err) {
@@ -422,11 +434,32 @@ export function ImportStudioScreen({
               <select
                 id="audio-engine-select"
                 value={engineChoice}
-                onChange={(e) => setEngineChoice(e.target.value as AudioEngineChoice)}
+                onChange={(e) => {
+                  const next = e.target.value as AudioEngineChoice;
+                  setEngineChoice(next);
+                  if (next === "ai" && passes === 1) {
+                    setPasses(2);
+                  }
+                }}
                 data-testid="import-engine-select"
               >
                 <option value="wasm">Fast Multi-Track WASM (Instant Offline · Lead Solo + Chords + Bass)</option>
                 <option value="ai">Local AI 6-Stem Studio (htdemucs_6s + Basic Pitch · True Guitar Stem)</option>
+              </select>
+            </div>
+
+            <div className="ff-tile">
+              <label htmlFor="audio-passes-select">Accuracy Passes</label>
+              <select
+                id="audio-passes-select"
+                value={passes}
+                onChange={(e) => setPasses(Number(e.target.value))}
+                data-testid="import-passes-select"
+              >
+                <option value={1}>1 Pass — Fast (1× speed + gap recovery)</option>
+                <option value={2}>2 Passes — Balanced (Recommended · Demucs 2× shifts / L-R gap fill)</option>
+                <option value={3}>3 Passes — Deep (Demucs 3× shifts + sensitive distorted-guitar recovery)</option>
+                <option value={5}>5 Passes — Studio Max (Demucs 5× shifts · slowest on CPU)</option>
               </select>
             </div>
 
