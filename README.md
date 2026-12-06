@@ -3,11 +3,11 @@ Learn guitar by playing guitar.
 
 Independent, offline-first guitar learning application inspired by the interactive teaching category, not a copy of proprietary Simply Guitar assets, curriculum, branding, or code.
 
-Status: M0–M2 Desktop/Web/WASM & FF-15 Song/Tab Studio in active development | 2026-12-06 | Android & physical-guitar gates pending
+Status: M0–M2 + FF-15 Multi-Track / Multi-Pass Audio-to-Tab + Notation Studio pushed on `main` | 2026-12-06 | Android & physical-guitar gates pending
 
 ## Start here
 - [**North Star & System Architecture**](docs/NORTH-STAR.md)
-- [Quick Launch (Windows)](launch_fretforge.bat) & [Morning Handoff / Test Script](SESSION-HANDOFF.md)
+- [Quick Launch (Windows)](launch_fretforge.bat) & [Segmented Task Spec Sheets](docs/specs/INDEX.md)
 - [Product requirements](docs/REQUIREMENTS.md)
 - [Architecture and decisions](docs/ARCHITECTURE.md)
 - [Roadmap and release gates](docs/ROADMAP.md)
@@ -21,7 +21,7 @@ Repository issues are the authoritative task record. GitHub Projects is a planni
 
 ## Project tracking
 - [Live issue tracker](https://github.com/KennyG1990/FretForge/issues)
-- [Active Task Records & Status Matrix](BACKLOG.md)
+- [Segmented Spec Index](docs/specs/INDEX.md) (all task specs stored in GitHub under `docs/specs/`)
 - [Capability Map](CAPABILITY-MAP.md)
 - [Work log](docs/WORK-LOG.md)
 - [Project board setup](docs/PROJECT-SETUP.md) — pending [OPS-01](https://github.com/KennyG1990/FretForge/issues/23).
