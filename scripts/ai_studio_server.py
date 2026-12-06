@@ -221,7 +221,19 @@ def estimate_bpm_from_mono(mono: np.ndarray, sr: int) -> float:
 
 
 def infer_basic_pitch(
-    sess: ort.InferenceSession, mono_audio: np.ndarray, sr: int, min_midi: int = 28, max_midi: int = 88
+    sess: ort.InferenceSession,
+    mono_audio: np.ndarray,
+    sr: int,
+    min_midi: int = 28,
+    max_midi: int = 88,
+    *,
+    onset_thresh: float = 0.34,
+    frame_thresh: float = 0.22,
+    strong_onset_thresh: float = 0.45,
+    strong_frame_thresh: float = 0.18,
+    legato_thresh: float = 0.46,
+    min_dur_sec: float = 0.06,
+    local_chunk_norm: bool = False,
 ) -> list[dict[str, Any]]:
     if len(mono_audio) < int(sr * 0.2):
         return []
@@ -258,6 +270,12 @@ def infer_basic_pitch(
         seg = y_padded[s_pos : s_pos + BP_WIN_SAMPLES]
         if len(seg) < BP_WIN_SAMPLES:
             seg = np.pad(seg, (0, BP_WIN_SAMPLES - len(seg)))
+        else:
+            seg = seg.copy()
+        if local_chunk_norm:
+            seg_peak = float(np.max(np.abs(seg)))
+            if seg_peak > 0.015:
+                seg = (seg * min(2.4, 0.72 / seg_peak)).astype(np.float32)
         batch_inputs.append(seg[:, None])
         batch_starts.append(c_idx * BP_HOP_FRAMES)
 
@@ -299,23 +317,24 @@ def infer_basic_pitch(
         # Find local onset peaks
         onset_peaks = []
         for t in range(1, used_frames - 1):
-            if o_col[t] >= 0.36 and o_col[t] >= o_col[t - 1] and o_col[t] >= o_col[t + 1]:
-                if n_col[min(t + 1, used_frames - 1)] >= 0.28 or o_col[t] >= 0.45:
+            if o_col[t] >= onset_thresh and o_col[t] >= o_col[t - 1] and o_col[t] >= o_col[t + 1]:
+                if n_col[min(t + 1, used_frames - 1)] >= frame_thresh or o_col[t] >= strong_onset_thresh:
                     onset_peaks.append(t)
 
         occupied = np.zeros(used_frames, dtype=bool)
         for p_idx, t0 in enumerate(onset_peaks):
             next_on = onset_peaks[p_idx + 1] if p_idx + 1 < len(onset_peaks) else used_frames
+            eff_frame_thresh = strong_frame_thresh if o_col[t0] >= strong_onset_thresh else frame_thresh
             t_end = t0 + 1
             while t_end < next_on:
-                if n_col[t_end] >= 0.28:
+                if n_col[t_end] >= eff_frame_thresh:
                     t_end += 1
-                elif t_end + 1 < next_on and n_col[t_end + 1] >= 0.34:
+                elif t_end + 1 < next_on and n_col[t_end + 1] >= max(eff_frame_thresh + 0.04, frame_thresh):
                     t_end += 2
                 else:
                     break
             dur_s = (t_end - t0) * frame_sec
-            if dur_s >= 0.08:
+            if dur_s >= min_dur_sec:
                 occupied[t0:t_end] = True
                 conf = float(min(0.99, max(0.50, 0.55 * float(np.max(n_col[t0:t_end])) + 0.45 * float(o_col[t0]))))
                 raw_events.append(
@@ -324,15 +343,16 @@ def infer_basic_pitch(
 
         # Pick up strong sustained legato notes that missed onset gate
         t = 0
+        sustain_floor = max(strong_frame_thresh, frame_thresh)
         while t < used_frames:
-            if occupied[t] or n_col[t] < 0.54:
+            if occupied[t] or n_col[t] < legato_thresh:
                 t += 1
                 continue
             t0 = t
-            while t < used_frames and not occupied[t] and n_col[t] >= 0.32:
+            while t < used_frames and not occupied[t] and n_col[t] >= sustain_floor:
                 t += 1
             dur_s = (t - t0) * frame_sec
-            if dur_s >= 0.14:
+            if dur_s >= max(0.11, min_dur_sec):
                 conf = float(min(0.95, 0.9 * float(np.mean(n_col[t0:t]))))
                 raw_events.append(
                     {"start_sec": t0 * frame_sec, "dur_sec": dur_s, "midi": midi, "confidence": conf}
@@ -578,7 +598,160 @@ def extract_chords_from_harmonic_stem(mono: np.ndarray, sr: int, bpm: float) -> 
     return events
 
 
-def separate_and_transcribe(raw_bytes: bytes, filename: str) -> dict[str, Any]:
+def recover_gap_notes(
+    bp_sess: ort.InferenceSession,
+    guitar_mono: np.ndarray,
+    other_mono: np.ndarray,
+    piano_mono: np.ndarray,
+    sr: int,
+    existing_notes: list[dict[str, Any]],
+    passes: int,
+) -> tuple[list[dict[str, Any]], float]:
+    """Scans uncovered time gaps >= 0.45s and recovers missed notes from guitar / guitar+other / piano."""
+    n_samples = len(guitar_mono)
+    dur = n_samples / float(sr)
+    if n_samples == 0 or dur < 0.25:
+        return [], 0.0
+
+    cov = np.zeros(int(math.ceil(dur * 10.0)) + 2, dtype=bool)
+    for n in existing_notes:
+        a = max(0, int(n["start_sec"] * 10.0))
+        b = min(len(cov), int((n["start_sec"] + n["dur_sec"]) * 10.0) + 1)
+        cov[a:b] = True
+
+    recovered: list[dict[str, Any]] = []
+    g_onset = 0.24 if passes >= 3 else 0.28
+    g_frame = 0.16 if passes >= 3 else 0.19
+
+    i = 0
+    max_cov_i = int(dur * 10.0)
+    while i < max_cov_i:
+        if cov[i]:
+            i += 1
+            continue
+        j = i
+        while j < max_cov_i and not cov[j]:
+            j += 1
+        t0, t1 = i / 10.0, j / 10.0
+        i = j
+        if (t1 - t0) < 0.45:
+            continue
+
+        s0 = max(0, int(t0 * sr))
+        s1 = min(n_samples, int(t1 * sr))
+        if s1 <= s0:
+            continue
+
+        g_rms = float(np.sqrt(np.mean(guitar_mono[s0:s1] ** 2)))
+        o_rms = float(np.sqrt(np.mean(other_mono[s0:s1] ** 2))) if len(other_mono) >= s1 else 0.0
+        p_rms = float(np.sqrt(np.mean(piano_mono[s0:s1] ** 2))) if len(piano_mono) >= s1 else 0.0
+        if max(g_rms, o_rms, p_rms) < 0.014:
+            continue
+
+        pad0 = max(0, int((t0 - 0.35) * sr))
+        pad1 = min(n_samples, int((t1 + 0.35) * sr))
+        slice_t0 = pad0 / float(sr)
+        gap_notes: list[dict[str, Any]] = []
+
+        def run_slice(src_arr: np.ndarray, conf_cap: float) -> list[dict[str, Any]]:
+            found = infer_basic_pitch(
+                bp_sess,
+                src_arr[pad0:pad1],
+                sr,
+                min_midi=40,
+                max_midi=88,
+                onset_thresh=g_onset,
+                frame_thresh=g_frame,
+                strong_onset_thresh=0.38,
+                strong_frame_thresh=0.14,
+                legato_thresh=0.38,
+                min_dur_sec=0.055,
+                local_chunk_norm=True,
+            )
+            kept = []
+            for ev in found:
+                abs_t = slice_t0 + ev["start_sec"]
+                if t0 <= abs_t <= t1:
+                    kept.append(
+                        {
+                            "start_sec": abs_t,
+                            "dur_sec": ev["dur_sec"],
+                            "midi": ev["midi"],
+                            "confidence": min(conf_cap, ev["confidence"]),
+                        }
+                    )
+            return kept
+
+        # Priority 1: isolated guitar stem at higher sensitivity + local chunk norm
+        if g_rms >= 0.014:
+            gap_notes.extend(run_slice(guitar_mono, 0.88))
+
+        # Priority 2: guitar + other combined when distorted/lead guitar bled into 'other'
+        if o_rms >= 0.014 and (o_rms >= g_rms * 0.65 or len(gap_notes) == 0):
+            combo = guitar_mono[pad0:pad1] + other_mono[pad0:pad1]
+            # Normalize index into local slice helper
+            found_o = infer_basic_pitch(
+                bp_sess,
+                combo,
+                sr,
+                min_midi=40,
+                max_midi=88,
+                onset_thresh=g_onset,
+                frame_thresh=g_frame,
+                strong_onset_thresh=0.38,
+                strong_frame_thresh=0.14,
+                legato_thresh=0.38,
+                min_dur_sec=0.055,
+                local_chunk_norm=True,
+            )
+            for ev in found_o:
+                abs_t = slice_t0 + ev["start_sec"]
+                if t0 <= abs_t <= t1:
+                    if not any(abs(abs_t - x["start_sec"]) < 0.09 for x in gap_notes):
+                        gap_notes.append(
+                            {
+                                "start_sec": abs_t,
+                                "dur_sec": ev["dur_sec"],
+                                "midi": ev["midi"],
+                                "confidence": min(0.70, ev["confidence"]),
+                            }
+                        )
+
+        # Priority 3: clean acoustic/intro guitar leaked purely into 'piano'
+        if len(gap_notes) == 0 and g_rms < 0.008 and o_rms < 0.008 and p_rms >= 0.015:
+            gap_notes.extend(run_slice(piano_mono, 0.70))
+
+        recovered.extend(gap_notes)
+
+    # Mark recovered notes into coverage mask and score active 0.5s block coverage
+    for n in recovered:
+        a = max(0, int(n["start_sec"] * 10.0))
+        b = min(len(cov), int((n["start_sec"] + n["dur_sec"]) * 10.0) + 1)
+        cov[a:b] = True
+
+    active_blocks = 0
+    covered_blocks = 0
+    step_samples = max(1, int(0.5 * sr))
+    for blk_i, b_start in enumerate(range(0, n_samples, step_samples)):
+        b_end = min(n_samples, b_start + step_samples)
+        if b_end - b_start < step_samples // 2:
+            continue
+        g_b = float(np.sqrt(np.mean(guitar_mono[b_start:b_end] ** 2)))
+        o_b = float(np.sqrt(np.mean(other_mono[b_start:b_end] ** 2))) if len(other_mono) >= b_end else 0.0
+        if max(g_b, o_b) >= 0.015:
+            active_blocks += 1
+            c_idx0 = blk_i * 5
+            c_idx1 = min(len(cov), c_idx0 + 5)
+            if np.any(cov[c_idx0:c_idx1]):
+                covered_blocks += 1
+
+    coverage_pct = round((100.0 * covered_blocks / active_blocks), 1) if active_blocks > 0 else 100.0
+    return recovered, coverage_pct
+
+
+def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) -> dict[str, Any]:
+    passes = max(1, min(5, int(passes)))
+    shifts = max(0, min(4, passes - 1))
     t_start = time.time()
     ext = pathlib.Path(filename).suffix.lower() or ".wav"
     title = pathlib.Path(filename).stem or "AI Separated Song"
@@ -593,6 +766,9 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str) -> dict[str, Any]:
             "title": title,
             "bpm": 90,
             "durationSec": round(duration_sec, 2),
+            "passes": passes,
+            "recoveredGapNotes": 0,
+            "guitarCoveragePct": 0.0,
             "engine": f"htdemucs_6s + basic-pitch ({ENGINE.device})",
             "device": ENGINE.device,
             "stems": {},
@@ -603,7 +779,7 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str) -> dict[str, Any]:
     wav_tensor = torch.from_numpy(stereo).unsqueeze(0).to(ENGINE.device)  # (1, 2, N)
 
     with torch.no_grad():
-        sources = apply_model(model, wav_tensor, device=ENGINE.device, shifts=0, split=True, overlap=0.25)[0]
+        sources = apply_model(model, wav_tensor, device=ENGINE.device, shifts=shifts, split=True, overlap=0.25)[0]
 
     source_names: list[str] = list(model.sources)  # ['drums', 'bass', 'other', 'vocals', 'guitar', 'piano']
     stems_np: dict[str, np.ndarray] = {}
@@ -619,15 +795,20 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str) -> dict[str, Any]:
         shutil.rmtree(STEMS_ROOT / old_id, ignore_errors=True)
     ENGINE.recent_jobs.append(job_id)
 
-    backing_no_guitar = stereo - stems_np.get("guitar", np.zeros_like(stereo))
+    guitar_st = stems_np.get("guitar", np.zeros_like(stereo))
+    other_st = stems_np.get("other", np.zeros_like(stereo))
+    backing_no_guitar = stereo - guitar_st
     stem_urls: dict[str, str] = {}
     to_save = {
         "full": stereo,
-        "guitar": stems_np.get("guitar", np.zeros_like(stereo)),
+        "guitar": guitar_st,
         "backing_no_guitar": backing_no_guitar,
         "bass": stems_np.get("bass", np.zeros_like(stereo)),
         "vocals": stems_np.get("vocals", np.zeros_like(stereo)),
     }
+    other_mono = np.mean(other_st, axis=0)
+    if float(np.sqrt(np.mean(other_mono * other_mono))) > 0.012:
+        to_save["guitar_plus_other"] = guitar_st + other_st
     for s_key, arr in to_save.items():
         p = job_dir / f"{s_key}.wav"
         sf.write(str(p), np.clip(arr.T, -0.99, 0.99), sr, subtype="PCM_16")
@@ -636,24 +817,22 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str) -> dict[str, Any]:
     drums_mono = np.mean(stems_np.get("drums", stereo), axis=0)
     bpm = estimate_bpm_from_mono(drums_mono if float(np.sqrt(np.mean(drums_mono * drums_mono))) > 0.005 else mono_full, sr)
 
-    guitar_mono = np.mean(stems_np.get("guitar", np.zeros_like(stereo)), axis=0)
+    guitar_mono = np.mean(guitar_st, axis=0)
     piano_mono = np.mean(stems_np.get("piano", np.zeros_like(stereo)), axis=0)
-    other_mono = np.mean(stems_np.get("other", np.zeros_like(stereo)), axis=0)
     bass_mono = np.mean(stems_np.get("bass", np.zeros_like(stereo)), axis=0)
     vocals_mono = np.mean(stems_np.get("vocals", np.zeros_like(stereo)), axis=0)
 
     tracks: list[dict[str, Any]] = []
 
-    raw_guitar = infer_basic_pitch(bp_sess, guitar_mono, sr, min_midi=40, max_midi=88)
+    base_guitar = infer_basic_pitch(
+        bp_sess, guitar_mono, sr, min_midi=40, max_midi=88, local_chunk_norm=(passes >= 2)
+    )
+    recovered, coverage_pct = recover_gap_notes(
+        bp_sess, guitar_mono, other_mono, piano_mono, sr, base_guitar, passes
+    )
+    raw_guitar = sorted([*base_guitar, *recovered], key=lambda e: (e["start_sec"], -e["confidence"]))
     guitar_lead_ev = raw_notes_to_track_events(raw_guitar, bpm, "ai-glead", "lead")
     guitar_poly_ev = raw_notes_to_track_events(raw_guitar, bpm, "ai-gpoly", "poly")
-
-    # If Demucs routed guitar solo frequencies partially into 'other', extract upper harmonic lead from guitar+other too
-    if len(guitar_lead_ev) < 3 and float(np.sqrt(np.mean(other_mono * other_mono))) > 0.005:
-        raw_other = infer_basic_pitch(bp_sess, guitar_mono + 0.7 * other_mono, sr, min_midi=48, max_midi=88)
-        other_lead_ev = raw_notes_to_track_events(raw_other, bpm, "ai-golead", "lead")
-        if len(other_lead_ev) > len(guitar_lead_ev):
-            guitar_lead_ev = other_lead_ev
 
     if guitar_lead_ev:
         tracks.append(
@@ -727,6 +906,9 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str) -> dict[str, Any]:
         "bpm": int(round(bpm)),
         "durationSec": round(duration_sec, 2),
         "elapsedSec": elapsed,
+        "passes": passes,
+        "recoveredGapNotes": len(recovered),
+        "guitarCoveragePct": coverage_pct,
         "engine": f"htdemucs_6s + basic-pitch-onnx ({ENGINE.device})",
         "device": ENGINE.device,
         "stems": stem_urls,
@@ -753,7 +935,7 @@ class AiStudioHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename, X-Passes")
 
     def _send_json(self, code: int, payload: Any) -> None:
         raw = json.dumps(payload).encode("utf-8")
@@ -816,9 +998,15 @@ class AiStudioHandler(BaseHTTPRequestHandler):
             return
 
         filename = urllib.parse.unquote(self.headers.get("X-Filename", "song.wav"))
+        qs = urllib.parse.parse_qs(parsed.query or "")
+        raw_passes = self.headers.get("X-Passes") or (qs.get("passes", ["1"])[0])
+        try:
+            passes = max(1, min(5, int(raw_passes)))
+        except ValueError:
+            passes = 1
         raw_bytes = self.rfile.read(length)
         try:
-            result = separate_and_transcribe(raw_bytes, filename)
+            result = separate_and_transcribe(raw_bytes, filename, passes=passes)
             self._send_json(HTTPStatus.OK, result)
         except Exception as err:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(err)})
@@ -830,7 +1018,7 @@ def run_self_test() -> int:
     assert fb_wav.exists(), f"Missing {fb_wav}"
     assert sil_wav.exists(), f"Missing {sil_wav}"
 
-    res_fb = separate_and_transcribe(fb_wav.read_bytes(), "full_band_solo.wav")
+    res_fb = separate_and_transcribe(fb_wav.read_bytes(), "full_band_solo.wav", passes=2)
     expected_solo = [64, 67, 69, 71, 69, 67, 64, 62]
     lead_track = next((t for t in res_fb["tracks"] if t["role"] == "lead"), None)
     matched = 0
@@ -842,9 +1030,12 @@ def run_self_test() -> int:
                 cur += 1
         matched = cur
 
-    res_sil = separate_and_transcribe(sil_wav.read_bytes(), "silence.wav")
+    res_sil = separate_and_transcribe(sil_wav.read_bytes(), "silence.wav", passes=1)
     summary = {
         "device": ENGINE.device,
+        "passes": res_fb["passes"],
+        "recoveredGapNotes": res_fb["recoveredGapNotes"],
+        "guitarCoveragePct": res_fb["guitarCoveragePct"],
         "full_band_bpm": res_fb["bpm"],
         "full_band_tracks": [t["name"] for t in res_fb["tracks"]],
         "full_band_stems": sorted(res_fb["stems"].keys()),

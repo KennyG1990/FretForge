@@ -34,6 +34,9 @@ export interface TranscribeResult {
   uncertainCount: number;
   durationSec: number;
   engineLabel?: string;
+  passes?: number;
+  recoveredGapNotes?: number;
+  coveragePct?: number;
   stemBuffers?: Record<string, AudioBuffer>;
   stemBlobs?: Record<string, Blob>;
 }
@@ -197,12 +200,46 @@ async function ensureWasmBytes(): Promise<ArrayBuffer> {
   return cachedWasmBytes;
 }
 
+function computeActiveWindowCoveragePct(
+  mono: Float32Array,
+  sampleRate: number,
+  bpm: number,
+  events: ExpectedEvent[]
+): number {
+  const step = Math.max(1, Math.floor(sampleRate * 0.5));
+  const beatSec = 60 / Math.max(30, bpm);
+  const ranges = events.map((ev) => ({
+    s: ev.startBeat * beatSec,
+    e: (ev.startBeat + ev.durationBeats) * beatSec,
+  }));
+  let active = 0;
+  let covered = 0;
+  for (let pos = 0; pos + step <= mono.length; pos += step) {
+    let sumSq = 0;
+    for (let i = pos; i < pos + step; i++) {
+      sumSq += mono[i] * mono[i];
+    }
+    const rms = Math.sqrt(sumSq / step);
+    if (rms >= 0.015) {
+      active += 1;
+      const t0 = pos / sampleRate;
+      const t1 = (pos + step) / sampleRate;
+      if (ranges.some((r) => r.e >= t0 && r.s <= t1)) {
+        covered += 1;
+      }
+    }
+  }
+  return active > 0 ? Number(((100 * covered) / active).toFixed(1)) : 100;
+}
+
 export async function transcribeAudioFileMultiTrackWasm(
   file: File,
   channelMode: ChannelMixMode,
   primaryMode: TranscribeModeSetting,
-  a4Hz: number
+  a4Hz: number,
+  passes = 1
 ): Promise<TranscribeResult & { audioBuffer: AudioBuffer }> {
+  const clampedPasses = Math.max(1, Math.min(5, Math.round(passes)));
   const arr = await file.arrayBuffer();
   const ctx = sharedAudioEngine.getAudioContext();
   const audioBuffer = await ctx.decodeAudioData(arr);
@@ -217,14 +254,45 @@ export async function transcribeAudioFileMultiTrackWasm(
     transcribeMonoSamplesWithWasm(wasmBytes.slice(0), mono, audioBuffer.sampleRate, a4Hz, "bass", title),
   ]);
 
+  let leadEvents = [...leadRes.song.events];
+  let leadUncertain = leadRes.uncertainCount;
+  let recoveredGapNotes = 0;
+
+  if (clampedPasses >= 2 && audioBuffer.numberOfChannels >= 2) {
+    const altMode: ChannelMixMode = channelMode === "mono" ? "sides" : "mono";
+    const altSamples = mixBufferToChannelMode(audioBuffer, altMode);
+    const pass2Res = await transcribeMonoSamplesWithWasm(
+      wasmBytes.slice(0),
+      altSamples,
+      audioBuffer.sampleRate,
+      a4Hz,
+      "notes",
+      title
+    );
+    const existingBeats = leadEvents.map((e) => e.startBeat);
+    for (const ev of pass2Res.song.events) {
+      if (!existingBeats.some((b) => Math.abs(b - ev.startBeat) < 0.75)) {
+        recoveredGapNotes += 1;
+        leadUncertain += 1;
+        leadEvents.push({
+          ...ev,
+          id: `aud-p2-${recoveredGapNotes}-${ev.id}`,
+          confidence: Math.min(0.7, ev.confidence ?? 0.68),
+          uncertain: true,
+        });
+      }
+    }
+    leadEvents.sort((a, b) => a.startBeat - b.startBeat);
+  }
+
   const tracks: SongTrack[] = [];
-  if (leadRes.song.events.length > 0) {
+  if (leadEvents.length > 0) {
     tracks.push({
       id: "lead",
-      name: `Lead Guitar / Solo (${leadRes.song.events.length})`,
+      name: `Lead Guitar / Solo (${leadEvents.length})`,
       role: "lead",
-      events: leadRes.song.events,
-      uncertainCount: leadRes.uncertainCount,
+      events: leadEvents,
+      uncertainCount: leadUncertain,
       stemKey: "full",
     });
   }
@@ -261,11 +329,23 @@ export async function transcribeAudioFileMultiTrackWasm(
   const bpm = leadRes.song.bpm || chordRes.song.bpm || 90;
   const activeEvents = active ? active.events : [];
   const activeUncertain = active?.uncertainCount ?? 0;
+  const coveragePct = computeActiveWindowCoveragePct(
+    mono,
+    audioBuffer.sampleRate,
+    bpm,
+    leadEvents.length > 0 ? leadEvents : activeEvents
+  );
 
   return {
     uncertainCount: activeUncertain,
     durationSec: leadRes.durationSec,
-    engineLabel: "Offline Rust WASM (HPSS Multi-Track)",
+    engineLabel:
+      clampedPasses >= 2
+        ? `Offline Rust WASM (HPSS Multi-Pass ×${clampedPasses})`
+        : "Offline Rust WASM (HPSS Multi-Track)",
+    passes: clampedPasses,
+    recoveredGapNotes,
+    coveragePct,
     audioBuffer,
     stemBuffers: { full: audioBuffer },
     stemBlobs: { full: file },
@@ -325,6 +405,9 @@ interface AiServerResponse {
   bpm: number;
   durationSec: number;
   elapsedSec?: number;
+  passes?: number;
+  recoveredGapNotes?: number;
+  guitarCoveragePct?: number;
   engine: string;
   stems: Record<string, string>;
   tracks: SongTrack[];
@@ -332,14 +415,17 @@ interface AiServerResponse {
 }
 
 export async function transcribeAudioFileWithAiStudio(
-  file: File
+  file: File,
+  passes = 1
 ): Promise<TranscribeResult & { audioBuffer: AudioBuffer }> {
+  const clampedPasses = Math.max(1, Math.min(5, Math.round(passes)));
   const raw = await file.arrayBuffer();
   const res = await fetch(`${AI_STUDIO_BASE_URL}/api/separate-and-transcribe`, {
     method: "POST",
     headers: {
       "Content-Type": "application/octet-stream",
       "X-Filename": encodeURIComponent(file.name),
+      "X-Passes": String(clampedPasses),
     },
     body: raw,
   });
@@ -392,6 +478,9 @@ export async function transcribeAudioFileWithAiStudio(
     uncertainCount: active?.uncertainCount ?? 0,
     durationSec: data.durationSec,
     engineLabel: data.engine,
+    passes: data.passes ?? clampedPasses,
+    recoveredGapNotes: data.recoveredGapNotes ?? 0,
+    coveragePct: data.guitarCoveragePct,
     audioBuffer: stemBuffers.guitar ?? stemBuffers.full ?? Object.values(stemBuffers)[0],
     stemBuffers,
     stemBlobs,

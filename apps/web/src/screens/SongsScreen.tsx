@@ -9,6 +9,7 @@ import type { Lesson, SongDefinition } from "../types/contracts";
 const STEM_LABELS: Record<string, string> = {
   full: "Original Full Song",
   guitar: "Isolated Guitar Stem",
+  guitar_plus_other: "Guitar + Lead Residual (Guitar + Other)",
   backing_no_guitar: "Backing Track (Guitar Muted)",
   bass: "Isolated Bass Stem",
   vocals: "Isolated Vocals Stem",

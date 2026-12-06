@@ -521,15 +521,20 @@ def main() -> int:
                 "drill_feedback": drill_feedback,
             }
 
-            # Audit 11: Full-band multi-track WASM separation (Lead Solo + Chords + Bass) + IndexedDB persistence across reload
+            # Audit 11: Full-band multi-track WASM separation (Lead Solo + Chords + Bass) + Multi-Pass + Sustain + IndexedDB reload
             page_imp.click('[data-testid="nav-import"]')
             page_imp.wait_for_selector('[data-testid="import-tab-audio"]')
             page_imp.click('[data-testid="import-tab-audio"]')
             page_imp.set_input_files('[data-testid="import-audio-input"]', full_band_wav)
             page_imp.select_option('[data-testid="import-engine-select"]', "wasm")
+            page_imp.select_option('[data-testid="import-passes-select"]', "2")
             page_imp.select_option('[data-testid="import-audio-mode-select"]', "hybrid")
             page_imp.click('[data-testid="import-audio-run-btn"]')
             page_imp.wait_for_selector('[data-testid="track-selector"]', timeout=15000)
+
+            multi_status_txt = page_imp.text_content('[data-testid="import-status-msg"]') or ""
+            has_passes_status = "Passes: 2" in multi_status_txt
+            sustain_bar_visible = page_imp.locator('[data-testid^="tab-sustain-"]').count() >= 1
 
             has_lead_btn = page_imp.is_visible('[data-testid="track-btn-lead"]')
             has_chords_btn = page_imp.is_visible('[data-testid="track-btn-chords"]')
@@ -573,11 +578,15 @@ def main() -> int:
                     has_lead_btn
                     and has_chords_btn
                     and has_bass_btn
+                    and has_passes_status
+                    and sustain_bar_visible
                     and chords_count >= 3
                     and lead_count >= 6
                     and songs_tracks_visible
                     and idb_backing_visible
                 ),
+                "has_passes_status": has_passes_status,
+                "sustain_bar_visible": sustain_bar_visible,
                 "has_lead_btn": has_lead_btn,
                 "has_chords_btn": has_chords_btn,
                 "has_bass_btn": has_bass_btn,

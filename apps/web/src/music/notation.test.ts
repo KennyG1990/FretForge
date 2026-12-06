@@ -164,4 +164,52 @@ describe("Guitar Musical Notation Engine & MusicXML Export", () => {
     });
     container.remove();
   });
+
+  it("renders TabHighway sustain bars and keeps them visible mid-sustain after seeking past startBeat", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const sustainedEvents = [
+      {
+        id: "sustained-1",
+        label: "F#2",
+        kind: "note" as const,
+        midiPitches: [42],
+        stringIndex: 0,
+        fret: 2,
+        startBeat: 0,
+        durationBeats: 4,
+        pitchToleranceCents: 50,
+        timingWindowMs: 260,
+      },
+    ];
+
+    act(() => {
+      root.render(
+        createElement(TabHighway, {
+          events: sustainedEvents,
+          bpm: 90,
+          countInBeats: 1,
+          assessmentsById: {},
+          defaultViewMode: "tab",
+        })
+      );
+    });
+
+    expect(container.querySelector('[data-testid="tab-sustain-sustained-1"]')).not.toBeNull();
+
+    // Seek to beat 2.0 (2 beats AFTER startBeat=0, well past pill off-left-edge x = 160 - 192 = -32 < 64!)
+    const seekInput = container.querySelector('input[aria-label="Seek timeline"]') as HTMLInputElement;
+    act(() => {
+      setRangeValue(seekInput, "2");
+    });
+
+    expect(container.querySelector('[data-testid="tab-sustain-sustained-1"]')).not.toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
 });
