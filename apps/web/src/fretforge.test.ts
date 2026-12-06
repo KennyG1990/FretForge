@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, beforeEach } from "vitest";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { computeAudioSyncedBeat, reanchorPlaybackClock } from "./audio/playbackClock";
 import { FretboardDiagram } from "./components/FretboardDiagram";
 import { TabHighway } from "./components/TabHighway";
 import { CHORD_LIBRARY, COURSE_1_LESSONS } from "./content/curriculum";
@@ -263,5 +264,29 @@ describe("Fretboard mirroring vs Tablature convention (FF-04, FF-19, FF-20)", ()
       root.unmount();
     });
     container.remove();
+  });
+});
+
+describe("Audio-synced TabHighway clock math (Unit 8)", () => {
+  it("tracks Web Audio hardware time with zero drift over 300s and smooth speed re-anchoring", () => {
+    // 300 seconds at 120 BPM = 600.0 beats exact
+    expect(computeAudioSyncedBeat(0, 10, 310, 1.0, 120)).toBeCloseTo(600.0, 6);
+
+    // Change speed 100% -> 50% at ctxTime=70s (beat 120), then 50% -> 75% at ctxTime=100s (beat 150)
+    const a1 = reanchorPlaybackClock(0, 10, 70, 1.0, 0.5, 120);
+    expect(a1.startBeat).toBeCloseTo(120.0, 6);
+    expect(a1.playbackRate).toBeCloseTo(0.5, 6);
+
+    expect(computeAudioSyncedBeat(a1.startBeat, a1.startCtxTime, 100, a1.playbackRate, 120)).toBeCloseTo(150.0, 6);
+
+    const a2 = reanchorPlaybackClock(a1.startBeat, a1.startCtxTime, 100, a1.playbackRate, 0.75, 120);
+    expect(a2.startBeat).toBeCloseTo(150.0, 6);
+    expect(computeAudioSyncedBeat(a2.startBeat, a2.startCtxTime, 140, a2.playbackRate, 120)).toBeCloseTo(210.0, 6);
+  });
+
+  it("freezes cleanly at 0% speed without NaN or Infinity", () => {
+    const beat = computeAudioSyncedBeat(42.5, 5, 125, 0, 110);
+    expect(Number.isFinite(beat)).toBe(true);
+    expect(beat).toBeCloseTo(42.5, 6);
   });
 });

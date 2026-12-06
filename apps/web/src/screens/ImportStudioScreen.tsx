@@ -98,7 +98,7 @@ export function ImportStudioScreen({
       setEngineChoice("ai");
       setPasses((p) => (p === 1 ? 2 : p));
       setAiHealthNote(
-        `AI 6-Stem Studio Ready (${res.engine ?? "htdemucs_6s + Basic Pitch"}). Ready to split stems!`
+        `AI 6-Stem Studio Ready (${res.engine ?? "htdemucs_6s + YourMT3+"}). Ready to split stems!`
       );
     } else {
       setAiHealthNote(
@@ -116,7 +116,7 @@ export function ImportStudioScreen({
     setErrorMessage(null);
     setStatusMessage(
       engineChoice === "ai"
-        ? `Running ${passes} accuracy pass(es): Demucs 6-stem isolation + per-section gap recovery on CPU — please wait...`
+        ? `Running ${passes} accuracy pass(es): Demucs 6-stem isolation + YourMT3+ / AI transcription — please wait...`
         : `Running ${passes} pass(es): extracting Lead Solo, Rhythm Chords & Bass offline in Rust WASM...`
     );
     try {
@@ -446,7 +446,7 @@ export function ImportStudioScreen({
                 data-testid="import-engine-select"
               >
                 <option value="wasm">Fast Multi-Track WASM (Instant Offline · Lead Solo + Chords + Bass)</option>
-                <option value="ai">Local AI 6-Stem Studio (htdemucs_6s + Basic Pitch · True Guitar Stem)</option>
+                <option value="ai">Local AI 6-Stem Studio (Demucs + YourMT3+ GPU · True Guitar Stem)</option>
               </select>
             </div>
 
@@ -458,10 +458,10 @@ export function ImportStudioScreen({
                 onChange={(e) => setPasses(Number(e.target.value))}
                 data-testid="import-passes-select"
               >
-                <option value={1}>1 Pass — Fast (1× speed + gap recovery)</option>
-                <option value={2}>2 Passes — Balanced (Recommended · Demucs 2× shifts / L-R gap fill)</option>
-                <option value={3}>3 Passes — Deep (Demucs 3× shifts + sensitive distorted-guitar recovery)</option>
-                <option value={5}>5 Passes — Studio Max (Demucs 5× shifts · slowest on CPU)</option>
+                <option value={1}>1 Pass — Fast (1× speed)</option>
+                <option value={2}>2 Passes — Balanced (Recommended · Demucs 2× shifts + dual-offset consensus)</option>
+                <option value={3}>3 Passes — Deep (Demucs 3× shifts + dual-offset consensus)</option>
+                <option value={5}>5 Passes — Studio Max (Demucs 5× shifts + dual-offset consensus)</option>
               </select>
             </div>
 

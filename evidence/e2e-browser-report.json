@@ -5,7 +5,7 @@
     "live_wasm_tuner_e2": {
       "passed": true,
       "badge": "\u2713In Tune",
-      "cents_readout": "-0.1 cents",
+      "cents_readout": "+0.0 cents",
       "mic_pill": "Mic Live (WASM)"
     },
     "lesson_wasm_persistence_settings": {
@@ -75,7 +75,7 @@
       "has_chords_btn": true,
       "has_bass_btn": true,
       "chords_count": 5,
-      "lead_count": 16,
+      "lead_count": 12,
       "songs_tracks_visible": true,
       "idb_backing_visible": true
     },

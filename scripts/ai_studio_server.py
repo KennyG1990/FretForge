@@ -14,6 +14,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import shutil
 import subprocess
 import sys
@@ -28,9 +29,22 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT / ".models"
 TORCH_HOME_DIR = MODELS_DIR / "torch"
 BP_ONNX_PATH = MODELS_DIR / "basic_pitch" / "nmp.onnx"
+YOURMT3_DIR = MODELS_DIR / "yourmt3"
+YOURMT3_EXP_ID = "mc13_256_g4_all_v7_mt3f_sqr_rms_moe_wf4_n8k2_silu_rope_rp_b80_ps2@model.ckpt"
+YOURMT3_CKPT = (
+    YOURMT3_DIR
+    / "amt"
+    / "logs"
+    / "2024"
+    / "mc13_256_g4_all_v7_mt3f_sqr_rms_moe_wf4_n8k2_silu_rope_rp_b80_ps2"
+    / "checkpoints"
+    / "model.ckpt"
+)
 STEMS_ROOT = ROOT / ".tmp_stems"
 
 os.environ.setdefault("TORCH_HOME", str(TORCH_HOME_DIR))
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+os.environ.setdefault("WANDB_MODE", "disabled")
 
 import numpy as np  # noqa: E402
 import onnxruntime as ort  # noqa: E402
@@ -122,24 +136,119 @@ class AiEngineHolder:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.device = probe_torch_device()
+        self.gpu_name: str | None = torch.cuda.get_device_name(0) if self.device == "cuda" else None
         self.demucs_model: Any = None
         self.bp_sess: ort.InferenceSession | None = None
+        self.ymt3_model: Any = None
+        self.ymt3_failed: bool = False
         self.recent_jobs: deque[str] = deque(maxlen=6)
 
-    def ensure_loaded(self) -> tuple[Any, ort.InferenceSession]:
+    def has_yourmt3(self) -> bool:
+        return self.ymt3_model is not None or (YOURMT3_CKPT.exists() and not self.ymt3_failed)
+
+    def engine_label(self) -> str:
+        if self.has_yourmt3():
+            return f"htdemucs_6s + YourMT3+ MoE ({self.device})"
+        return f"htdemucs_6s + basic-pitch-onnx ({self.device})"
+
+    def ensure_demucs(self) -> Any:
         with self.lock:
             if self.demucs_model is None:
                 model = get_model("htdemucs_6s")
                 model.to(self.device)
                 model.eval()
                 self.demucs_model = model
+            return self.demucs_model
+
+    def ensure_basic_pitch(self) -> ort.InferenceSession:
+        with self.lock:
             if self.bp_sess is None:
                 if not BP_ONNX_PATH.exists():
                     raise FileNotFoundError(f"Basic Pitch ONNX model missing at {BP_ONNX_PATH}")
                 self.bp_sess = ort.InferenceSession(
                     str(BP_ONNX_PATH), providers=["CPUExecutionProvider"]
                 )
-            return self.demucs_model, self.bp_sess
+            return self.bp_sess
+
+    def ensure_yourmt3(self) -> Any | None:
+        with self.lock:
+            if self.ymt3_model is not None:
+                return self.ymt3_model
+            if self.ymt3_failed or not YOURMT3_CKPT.exists():
+                return None
+
+            src_dir = str(YOURMT3_DIR / "amt" / "src")
+            root_dir = str(YOURMT3_DIR)
+            if src_dir not in sys.path:
+                sys.path.insert(0, src_dir)
+            if root_dir not in sys.path:
+                sys.path.insert(0, root_dir)
+
+            orig_cwd = os.getcwd()
+            try:
+                os.chdir(root_dir)
+                from model_helper import load_model_checkpoint
+
+                args = [
+                    YOURMT3_EXP_ID,
+                    "-p",
+                    "2024",
+                    "-tk",
+                    "mc13_full_plus_256",
+                    "-dec",
+                    "multi-t5",
+                    "-nl",
+                    "26",
+                    "-enc",
+                    "perceiver-tf",
+                    "-sqr",
+                    "1",
+                    "-ff",
+                    "moe",
+                    "-wf",
+                    "4",
+                    "-nmoe",
+                    "8",
+                    "-kmoe",
+                    "2",
+                    "-act",
+                    "silu",
+                    "-epe",
+                    "rope",
+                    "-rp",
+                    "1",
+                    "-ac",
+                    "spec",
+                    "-hop",
+                    "300",
+                    "-atc",
+                    "1",
+                    "-pr",
+                    "bf16-mixed" if self.device == "cuda" else "32",
+                    "-w",
+                    "False",
+                ]
+                m = load_model_checkpoint(args=args, device="cpu")
+                m = m.to(self.device)
+                m.eval()
+                self.ymt3_model = m
+            except Exception as err:
+                print(
+                    f"[warn] YourMT3+ failed to load, falling back to Basic Pitch ONNX: {err}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self.ymt3_failed = True
+                self.ymt3_model = None
+            finally:
+                os.chdir(orig_cwd)
+            return self.ymt3_model
+
+    def ensure_loaded(self) -> tuple[Any, Any | None, ort.InferenceSession | None]:
+        demucs_m = self.ensure_demucs()
+        ymt3_m = self.ensure_yourmt3()
+        bp_m = self.ensure_basic_pitch() if BP_ONNX_PATH.exists() else None
+        return demucs_m, ymt3_m, bp_m
 
 
 ENGINE = AiEngineHolder()
@@ -427,8 +536,10 @@ def build_viterbi_lead_events(
     scale_pcs: set[int],
     bpm: float,
     prefix: str,
+    *,
+    prune_overtones: bool = True,
 ) -> list[dict[str, Any]]:
-    """Prunes distortion harmonics, runs Viterbi melodic continuity decoding, and quantizes to 1/8-beat (32nd) grid."""
+    """Prunes distortion harmonics (Basic Pitch only), runs cross-program Viterbi continuity + outlier guard, and quantizes to 1/8-beat grid."""
     merged = merge_vibrato_retriggers(raw_notes)
     if scale_pcs:
         # Prune brief, lower-confidence out-of-key distortion/cymbal glitches while keeping bends and strong notes
@@ -442,41 +553,46 @@ def build_viterbi_lead_events(
 
     slots: list[list[dict[str, Any]]] = []
     for n in merged:
-        if slots and (n["start_sec"] - slots[-1][0]["start_sec"]) <= 0.045:
+        if slots and (n["start_sec"] - slots[-1][0]["start_sec"]) <= 0.050:
             slots[-1].append(n)
         else:
             slots.append([n])
 
-    overtone_intervals = {12, 19, 24}
-    clean_slots: list[list[dict[str, Any]]] = []
-    for sl in slots:
-        kept = []
-        for cand in sl:
-            m = int(cand["midi"])
-            is_ghost = False
-            for low in sl:
-                low_m = int(low["midi"])
-                if low_m < m and (m - low_m) in overtone_intervals and low["confidence"] >= cand["confidence"] * 0.82:
-                    if not (60 <= m <= 79 and low_m <= 54 and cand["confidence"] >= 0.65):
-                        is_ghost = True
-                        break
-            if not is_ghost:
-                kept.append(cand)
-        if kept:
-            clean_slots.append(kept)
+    if prune_overtones:
+        overtone_intervals = {12, 19, 24}
+        clean_slots: list[list[dict[str, Any]]] = []
+        for sl in slots:
+            kept = []
+            for cand in sl:
+                m = int(cand["midi"])
+                is_ghost = False
+                for low in sl:
+                    low_m = int(low["midi"])
+                    if low_m < m and (m - low_m) in overtone_intervals and low["confidence"] >= cand["confidence"] * 0.82:
+                        if not (60 <= m <= 79 and low_m <= 54 and cand["confidence"] >= 0.65):
+                            is_ghost = True
+                            break
+                if not is_ghost:
+                    kept.append(cand)
+            if kept:
+                clean_slots.append(kept)
+    else:
+        clean_slots = [sl for sl in slots if sl]
 
     if not clean_slots:
         return []
 
-    def emit_score(cand: dict[str, Any]) -> float:
+    def emit_score(cand: dict[str, Any], slot_max_midi: int, slot_len: int) -> float:
         m = int(cand["midi"])
-        sc = float(cand["confidence"])
+        sc = float(cand["confidence"]) + float(cand.get("prio_bonus", 0.0))
         if scale_pcs and (m % 12) in scale_pcs:
             sc += 0.14
+        if not prune_overtones and slot_len > 1 and m == slot_max_midi and m <= 82:
+            sc += 0.10
         if 60 <= m <= 79:
             sc += 0.14
         elif m >= 82:
-            sc -= 0.22
+            sc -= 0.18
         elif m < 52:
             sc -= 0.12
         else:
@@ -484,25 +600,28 @@ def build_viterbi_lead_events(
         sc += min(0.10, float(cand["dur_sec"]) * 0.14)
         return sc
 
+    slot_max = [max(int(c["midi"]) for c in sl) for sl in clean_slots]
     n_slots = len(clean_slots)
     dp: list[list[float]] = [[-1e9] * len(sl) for sl in clean_slots]
     back: list[list[int]] = [[0] * len(sl) for sl in clean_slots]
     for j, cand in enumerate(clean_slots[0]):
-        dp[0][j] = emit_score(cand)
+        dp[0][j] = emit_score(cand, slot_max[0], len(clean_slots[0]))
 
     for i in range(1, n_slots):
         dt = max(0.04, clean_slots[i][0]["start_sec"] - clean_slots[i - 1][0]["start_sec"])
-        jump_w = 0.028 if dt < 0.35 else (0.012 if dt < 0.9 else 0.003)
+        jump_w = 0.030 if dt < 0.35 else (0.012 if dt < 0.9 else 0.003)
+        smax = slot_max[i]
+        slen = len(clean_slots[i])
         for j, cur in enumerate(clean_slots[i]):
-            em = emit_score(cur)
+            em = emit_score(cur, smax, slen)
             best_v = -1e9
             best_k = 0
             cur_m = int(cur["midi"])
             for k, prev in enumerate(clean_slots[i - 1]):
                 diff = abs(cur_m - int(prev["midi"]))
                 pen = jump_w * max(0, diff - 4)
-                if diff >= 12 and dt < 0.25:
-                    pen += 0.20
+                if diff >= 11 and dt < 0.35:
+                    pen += 0.32
                 val = dp[i - 1][k] + em - pen
                 if val > best_v:
                     best_v = val
@@ -517,9 +636,29 @@ def build_viterbi_lead_events(
         if i > 0:
             idx = back[i][idx]
 
+    # Post-Viterbi 3-note ping-pong outlier guard for interleaved multi-program register collisions
+    filtered_chosen: list[dict[str, Any]] = []
+    for i, cur in enumerate(chosen):
+        if 0 < i < len(chosen) - 1 and filtered_chosen:
+            prev_n = filtered_chosen[-1]
+            next_n = chosen[i + 1]
+            dt1 = cur["start_sec"] - prev_n["start_sec"]
+            dt2 = next_n["start_sec"] - cur["start_sec"]
+            diff1 = abs(int(cur["midi"]) - int(prev_n["midi"]))
+            diff2 = abs(int(next_n["midi"]) - int(cur["midi"]))
+            diff_outer = abs(int(next_n["midi"]) - int(prev_n["midi"]))
+            cross_prog_or_weak = (
+                cur.get("program", -1) != prev_n.get("program", -1)
+                or cur.get("program", -2) != next_n.get("program", -2)
+                or float(cur["confidence"]) < min(float(prev_n["confidence"]), float(next_n["confidence"]))
+            )
+            if dt1 <= 0.32 and dt2 <= 0.32 and diff1 >= 11 and diff2 >= 11 and diff_outer <= 7 and cross_prog_or_weak:
+                continue
+        filtered_chosen.append(cur)
+
     beat_sec = 60.0 / max(40.0, bpm)
     lead_items: list[dict[str, Any]] = []
-    for c in chosen:
+    for c in filtered_chosen:
         sb = round((c["start_sec"] / beat_sec) * 8.0) / 8.0
         db = max(0.125, min(8.0, round((c["dur_sec"] / beat_sec) * 8.0) / 8.0))
         midi = fold_to_range(c["midi"], 40, 84)
@@ -560,6 +699,275 @@ def build_viterbi_lead_events(
             }
         )
     return out
+
+
+def local_rms(arr: np.ndarray, sr: int, t0: float, t1: float) -> float:
+    n = len(arr)
+    if n == 0:
+        return 0.0
+    i0 = max(0, int((t0 - 0.04) * sr))
+    i1 = min(n, max(i0 + 1, int((t1 + 0.04) * sr)))
+    return float(np.sqrt(np.mean(arr[i0:i1] ** 2)))
+
+
+def compute_guitar_coverage_pct(
+    guitar_mono: np.ndarray,
+    other_mono: np.ndarray,
+    sr: int,
+    notes: list[dict[str, Any]],
+) -> float:
+    n_samples = len(guitar_mono)
+    dur = n_samples / float(sr)
+    if n_samples == 0 or dur < 0.25:
+        return 100.0
+    cov = np.zeros(int(math.ceil(dur * 10.0)) + 2, dtype=bool)
+    for n in notes:
+        a = max(0, int(n["start_sec"] * 10.0))
+        b = min(len(cov), int((n["start_sec"] + n["dur_sec"]) * 10.0) + 1)
+        cov[a:b] = True
+
+    active_blocks = 0
+    covered_blocks = 0
+    step_samples = max(1, int(0.5 * sr))
+    for blk_i, b_start in enumerate(range(0, n_samples, step_samples)):
+        b_end = min(n_samples, b_start + step_samples)
+        if b_end - b_start < step_samples // 2:
+            continue
+        g_b = float(np.sqrt(np.mean(guitar_mono[b_start:b_end] ** 2)))
+        o_b = float(np.sqrt(np.mean(other_mono[b_start:b_end] ** 2))) if len(other_mono) >= b_end else 0.0
+        if max(g_b, o_b) >= 0.015:
+            active_blocks += 1
+            c_idx0 = blk_i * 5
+            c_idx1 = min(len(cov), c_idx0 + 5)
+            if np.any(cov[c_idx0:c_idx1]):
+                covered_blocks += 1
+    return round((100.0 * covered_blocks / active_blocks), 1) if active_blocks > 0 else 100.0
+
+
+def infer_yourmt3_full_mix(
+    model: Any,
+    mono_audio: np.ndarray,
+    sr: int,
+    device: str,
+    passes: int = 1,
+    bsz: int = 8,
+) -> list[dict[str, Any]]:
+    """
+    Runs YourMT3+ YPTF.MoE+Multi on the FULL song mix (preserving pitch-class grounding and avoiding
+    +1 semitone drift observed on isolated fuzz stems), with 0.25s leading pad and dual-offset consensus.
+    """
+    dur_total = len(mono_audio) / float(sr)
+    if dur_total < 0.2 or float(np.sqrt(np.mean(mono_audio * mono_audio))) < 0.0025:
+        return []
+
+    from utils.audio import slice_padded_array
+    from utils.note2event import mix_notes
+    from utils.event2note import merge_zipped_note_events_and_ties_to_notes
+
+    target_sr = int(model.audio_cfg["sample_rate"])
+    inp_frames = int(model.audio_cfg["input_frames"])
+    if sr != target_sr:
+        g = math.gcd(target_sr, sr)
+        y16 = signal.resample_poly(mono_audio, target_sr // g, sr // g).astype(np.float32)
+    else:
+        y16 = mono_audio.astype(np.float32, copy=False)
+
+    def decode_pass(extra_shift_samples: int) -> list[dict[str, Any]]:
+        lead_samples = int(round(0.25 * target_sr)) + extra_shift_samples
+        offset_s = lead_samples / float(target_sr)
+        y_in = np.pad(y16, (lead_samples, 0), mode="constant")
+        if len(y_in) < inp_frames:
+            y_in = np.pad(y_in, (0, inp_frames - len(y_in)), mode="constant")
+        segs = slice_padded_array(y_in[None, :], inp_frames, inp_frames)
+        seg_t = torch.from_numpy(segs.astype("float32")).unsqueeze(1)
+
+        with torch.no_grad():
+            if device == "cuda":
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                    pred_token_arr, _ = model.inference_file(bsz=bsz, audio_segments=seg_t)
+            else:
+                pred_token_arr, _ = model.inference_file(bsz=bsz, audio_segments=seg_t)
+
+        num_ch = model.task_manager.num_decoding_channels
+        start_secs = [inp_frames * i / float(target_sr) for i in range(seg_t.shape[0])]
+        notes_per_ch = []
+        for ch in range(num_ch):
+            ch_toks = [arr[:, ch, :] for arr in pred_token_arr]
+            zipped, _, _ = model.task_manager.detokenize_list_batches(ch_toks, start_secs, return_events=True)
+            notes_ch, _ = merge_zipped_note_events_and_ties_to_notes(zipped)
+            notes_per_ch.append(notes_ch)
+        mixed = mix_notes(notes_per_ch)
+
+        parsed: list[dict[str, Any]] = []
+        for n in mixed:
+            if getattr(n, "is_drum", False):
+                continue
+            midi = int(n.pitch)
+            if midi < 21 or midi > 108:
+                continue
+            st = float(n.onset) - offset_s
+            ed = min(dur_total, float(n.offset) - offset_s)
+            if ed <= 0.0:
+                continue
+            st = max(0.0, st)
+            dur = ed - st
+            if dur < 0.04:
+                continue
+            prog = int(n.program)
+            base_conf = 0.88 if (24 <= prog <= 31 or prog in (100, 101)) else (0.86 if (64 <= prog <= 87 or 32 <= prog <= 39 or 0 <= prog <= 7) else 0.79)
+            parsed.append(
+                {
+                    "start_sec": st,
+                    "dur_sec": dur,
+                    "midi": midi,
+                    "program": prog,
+                    "confidence": base_conf,
+                }
+            )
+        parsed.sort(key=lambda e: (e["start_sec"], -e["midi"]))
+        return parsed
+
+    primary = decode_pass(0)
+    if passes >= 2:
+        secondary = decode_pass(inp_frames // 2)
+        used_sec = [False] * len(secondary)
+        fused: list[dict[str, Any]] = []
+        for n1 in primary:
+            best_idx = -1
+            best_dt = 0.075
+            fam1 = 100 if n1["program"] in (100, 101) else n1["program"] // 8
+            for j, n2 in enumerate(secondary):
+                if used_sec[j] or n2["midi"] != n1["midi"]:
+                    continue
+                fam2 = 100 if n2["program"] in (100, 101) else n2["program"] // 8
+                if fam1 != fam2:
+                    continue
+                dt = abs(n2["start_sec"] - n1["start_sec"])
+                if dt <= best_dt:
+                    best_dt = dt
+                    best_idx = j
+            item = dict(n1)
+            if best_idx >= 0:
+                n2 = secondary[best_idx]
+                used_sec[best_idx] = True
+                item["start_sec"] = 0.5 * (n1["start_sec"] + n2["start_sec"])
+                item["dur_sec"] = max(n1["dur_sec"], n2["dur_sec"])
+                item["confidence"] = 0.94
+            else:
+                item["confidence"] = min(0.86, float(n1["confidence"]))
+            fused.append(item)
+        for j, n2 in enumerate(secondary):
+            if not used_sec[j]:
+                item = dict(n2)
+                item["confidence"] = 0.80
+                fused.append(item)
+        result = sorted(fused, key=lambda e: (e["start_sec"], -e["confidence"]))
+    else:
+        result = primary
+
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    return result
+
+
+def route_yourmt3_tracks(
+    ymt3_notes: list[dict[str, Any]],
+    guitar_mono: np.ndarray,
+    other_mono: np.ndarray,
+    vocals_mono: np.ndarray,
+    piano_mono: np.ndarray,
+    sr: int,
+    guitar_rms: float,
+    other_rms: float,
+    piano_rms: float,
+) -> dict[str, Any]:
+    """
+    Routes Mode-A FullMix YourMT3+ events into musical stems using Demucs stem RMS gates.
+    Recovers expressive sustained solo phrases placed into prog 100/101 or Synth/Reed/Strings
+    when local vocals RMS is silent (< 0.022), while keeping true vocals separate.
+    """
+    go_mono = guitar_mono + 0.85 * other_mono
+    is_synth_guitar_in_piano = guitar_rms < 0.008 and other_rms < 0.008 and piano_rms >= 0.015
+
+    # For >= 3-note Strings blocks, drop low chord pads (< C5) while preserving the highest <= 82 solo voice when >= C5
+    str_notes = [n for n in ymt3_notes if 48 <= int(n["program"]) <= 55]
+    str_pad_ids: set[int] = set()
+    for n in str_notes:
+        grp = [m for m in str_notes if abs(m["start_sec"] - n["start_sec"]) <= 0.04]
+        if len(grp) >= 3:
+            elig = [m for m in grp if int(m["midi"]) <= 82]
+            top_m = max((int(m["midi"]) for m in elig), default=0)
+            if top_m >= 72:
+                if int(n["midi"]) != top_m:
+                    str_pad_ids.add(id(n))
+            else:
+                str_pad_ids.add(id(n))
+
+    lead_cands: list[dict[str, Any]] = []
+    poly_guitar: list[dict[str, Any]] = []
+    raw_bass: list[dict[str, Any]] = []
+    raw_vox: list[dict[str, Any]] = []
+    raw_piano: list[dict[str, Any]] = []
+
+    for n in ymt3_notes:
+        p = int(n["program"])
+        m = int(n["midi"])
+        st = float(n["start_sec"])
+        ed = st + float(n["dur_sec"])
+
+        if 32 <= p <= 39 and 28 <= m <= 60:
+            raw_bass.append(dict(n))
+
+        v_rms = local_rms(vocals_mono, sr, st, ed)
+        go_rms = local_rms(go_mono, sr, st, ed)
+
+        if p in (100, 101) and v_rms >= 0.022 and 45 <= m <= 84:
+            raw_vox.append(dict(n))
+
+        if 0 <= p <= 7 and not is_synth_guitar_in_piano and 36 <= m <= 88 and (piano_rms >= 0.008 or local_rms(piano_mono, sr, st, ed) >= 0.012):
+            raw_piano.append(dict(n))
+
+        if 24 <= p <= 31 and 40 <= m <= 88 and (go_rms >= 0.012 or is_synth_guitar_in_piano):
+            poly_guitar.append(dict(n))
+        elif 0 <= p <= 7 and is_synth_guitar_in_piano and 40 <= m <= 88:
+            poly_guitar.append(dict(n))
+
+        if 48 <= m <= 86:
+            bonus: float | None = None
+            conf = float(n["confidence"])
+            if 28 <= p <= 31 and (go_rms >= 0.014 or is_synth_guitar_in_piano):
+                bonus = 0.16 if m >= 52 else 0.04
+                conf = max(conf, 0.88)
+            elif 24 <= p <= 27 and (go_rms >= 0.014 or is_synth_guitar_in_piano):
+                bonus = 0.10 if m >= 52 else 0.00
+                conf = max(conf, 0.86)
+            elif p in (100, 101) and v_rms < 0.022 and go_rms >= 0.018:
+                bonus = 0.14
+                conf = max(conf, 0.88)
+            elif (80 <= p <= 87 or 64 <= p <= 79) and v_rms < 0.022 and go_rms >= 0.022:
+                bonus = 0.10
+                conf = max(conf, 0.86)
+            elif 48 <= p <= 55 and m >= 64 and id(n) not in str_pad_ids and v_rms < 0.022 and go_rms >= 0.022:
+                bonus = 0.02
+                conf = min(conf, 0.82)
+            elif 0 <= p <= 7 and is_synth_guitar_in_piano and m >= 52:
+                bonus = 0.10
+                conf = max(conf, 0.86)
+
+            if bonus is not None:
+                cand = dict(n)
+                cand["confidence"] = conf
+                cand["prio_bonus"] = bonus
+                lead_cands.append(cand)
+
+    return {
+        "lead_cands": lead_cands,
+        "poly_guitar": poly_guitar,
+        "raw_bass": raw_bass,
+        "raw_vox": raw_vox,
+        "raw_piano": raw_piano,
+        "is_synth_guitar_in_piano": is_synth_guitar_in_piano,
+    }
 
 
 def extract_hpf_lead_solo(
@@ -972,15 +1380,20 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
             "passes": passes,
             "recoveredGapNotes": 0,
             "guitarCoveragePct": 0.0,
-            "engine": f"htdemucs_6s + basic-pitch ({ENGINE.device})",
+            "engine": ENGINE.engine_label(),
+            "gpuName": ENGINE.gpu_name,
             "device": ENGINE.device,
             "stems": {},
             "tracks": [],
         }
 
-    model, bp_sess = ENGINE.ensure_loaded()
+    model, ymt3_model, bp_sess = ENGINE.ensure_loaded()
     wav_tensor = torch.from_numpy(stereo).unsqueeze(0).to(ENGINE.device)  # (1, 2, N)
 
+    random.seed(42)
+    torch.manual_seed(42)
+    if ENGINE.device == "cuda":
+        torch.cuda.manual_seed_all(42)
     with torch.no_grad():
         sources = apply_model(model, wav_tensor, device=ENGINE.device, shifts=shifts, split=True, overlap=0.25)[0]
 
@@ -988,6 +1401,8 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
     stems_np: dict[str, np.ndarray] = {}
     for idx, name in enumerate(source_names):
         stems_np[name] = sources[idx].cpu().numpy()  # (2, N)
+    if ENGINE.device == "cuda":
+        torch.cuda.empty_cache()
 
     # Save playable WAV stems locally
     job_id = uuid.uuid4().hex[:12]
@@ -1012,10 +1427,13 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
     }
     other_mono = np.mean(other_st, axis=0)
     piano_mono = np.mean(piano_st, axis=0)
-    if float(np.sqrt(np.mean(other_mono * other_mono))) > 0.012:
+    guitar_mono = np.mean(guitar_st, axis=0)
+    guitar_rms = float(np.sqrt(np.mean(guitar_mono * guitar_mono)))
+    other_rms = float(np.sqrt(np.mean(other_mono * other_mono)))
+    if other_rms > 0.012:
         to_save["guitar_plus_other"] = guitar_st + other_st
     piano_rms = float(np.sqrt(np.mean(piano_mono * piano_mono)))
-    if piano_rms >= 0.015:
+    if piano_rms >= 0.005:
         to_save["piano"] = piano_st
     for s_key, arr in to_save.items():
         p = job_dir / f"{s_key}.wav"
@@ -1025,38 +1443,91 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
     drums_mono = np.mean(stems_np.get("drums", stereo), axis=0)
     bpm = estimate_bpm_from_mono(drums_mono if float(np.sqrt(np.mean(drums_mono * drums_mono))) > 0.005 else mono_full, sr)
 
-    guitar_mono = np.mean(guitar_st, axis=0)
     bass_mono = np.mean(stems_np.get("bass", np.zeros_like(stereo)), axis=0)
     vocals_mono = np.mean(stems_np.get("vocals", np.zeros_like(stereo)), axis=0)
 
     tracks: list[dict[str, Any]] = []
-
-    base_guitar = infer_basic_pitch(
-        bp_sess, guitar_mono, sr, min_midi=40, max_midi=88, local_chunk_norm=(passes >= 2)
-    )
-    recovered, coverage_pct = recover_gap_notes(
-        bp_sess, guitar_mono, other_mono, sr, base_guitar, passes
-    )
-    raw_guitar = sorted([*base_guitar, *recovered], key=lambda e: (e["start_sec"], -e["confidence"]))
-    detected_key, scale_pcs = detect_song_key(raw_guitar)
-
-    guitar_lead_ev = extract_hpf_lead_solo(bp_sess, guitar_st, other_st, sr, bpm, scale_pcs, passes)
-    if len(guitar_lead_ev) < 3 and len(raw_guitar) >= 3:
-        guitar_lead_ev = build_viterbi_lead_events(raw_guitar, scale_pcs, bpm, "ai-glead")
-    guitar_poly_ev = raw_notes_to_track_events(raw_guitar, bpm, "ai-gpoly", "poly")
-
-    # Song-level fallback ONLY when Demucs routed an entire clean/acoustic guitar track into 'piano' with zero guitar elsewhere
+    recovered: list[dict[str, Any]] = []
     piano_guitar_fallback = False
-    if len(guitar_lead_ev) == 0 and len(guitar_poly_ev) == 0 and piano_rms >= 0.015:
-        raw_guitar = infer_basic_pitch(bp_sess, piano_mono, sr, min_midi=40, max_midi=88, local_chunk_norm=True)
-        detected_key, scale_pcs = detect_song_key(raw_guitar)
-        guitar_lead_ev = extract_hpf_lead_solo(
-            bp_sess, piano_st, np.zeros_like(piano_st), sr, bpm, scale_pcs, passes
+    used_yourmt3 = False
+    detected_key: str | None = None
+    scale_pcs: set[int] = set()
+    coverage_pct = 100.0
+    guitar_lead_ev: list[dict[str, Any]] = []
+    guitar_poly_ev: list[dict[str, Any]] = []
+    bass_ev: list[dict[str, Any]] = []
+    vox_ev: list[dict[str, Any]] = []
+    piano_ev: list[dict[str, Any]] = []
+
+    is_zero_guitar_piano_only = guitar_rms < 0.004 and other_rms < 0.004 and piano_rms >= 0.015
+    if ymt3_model is not None and not (is_zero_guitar_piano_only and bp_sess is not None):
+        ymt3_notes = infer_yourmt3_full_mix(ymt3_model, mono_full, sr, ENGINE.device, passes=passes, bsz=8)
+        routed = route_yourmt3_tracks(
+            ymt3_notes,
+            guitar_mono,
+            other_mono,
+            vocals_mono,
+            piano_mono,
+            sr,
+            guitar_rms,
+            other_rms,
+            piano_rms,
         )
+        synth_in_piano = bool(routed["is_synth_guitar_in_piano"])
+        key_seed = [*routed["poly_guitar"], *routed["raw_bass"], *routed["raw_piano"]]
+        if not key_seed:
+            key_seed = [n for n in ymt3_notes if not (0 <= n["program"] <= 7) or not synth_in_piano]
+        detected_key, scale_pcs = detect_song_key(key_seed)
+        lead_cands = routed["lead_cands"]
+        guitar_lead_ev = build_viterbi_lead_events(
+            lead_cands, scale_pcs, bpm, "ai-glead", prune_overtones=False
+        )
+        guitar_poly_ev = raw_notes_to_track_events(routed["poly_guitar"], bpm, "ai-gpoly", "poly")
+        if len(guitar_lead_ev) > 0 or len(guitar_poly_ev) > 0:
+            used_yourmt3 = True
+            piano_guitar_fallback = synth_in_piano
+            coverage_pct = compute_guitar_coverage_pct(guitar_mono, other_mono, sr, [*routed["poly_guitar"], *lead_cands])
+            bass_ev = raw_notes_to_track_events(routed["raw_bass"], bpm, "ai-bass", "lead")
+            vox_ev = raw_notes_to_track_events(routed["raw_vox"], bpm, "ai-vox", "lead")
+            if routed["raw_piano"] and not piano_guitar_fallback:
+                piano_ev = raw_notes_to_track_events(routed["raw_piano"], bpm, "ai-piano", "poly")
+
+    if not used_yourmt3:
+        if bp_sess is None:
+            bp_sess = ENGINE.ensure_basic_pitch()
+        base_guitar = infer_basic_pitch(
+            bp_sess, guitar_mono, sr, min_midi=40, max_midi=88, local_chunk_norm=(passes >= 2)
+        )
+        recovered, coverage_pct = recover_gap_notes(
+            bp_sess, guitar_mono, other_mono, sr, base_guitar, passes
+        )
+        raw_guitar = sorted([*base_guitar, *recovered], key=lambda e: (e["start_sec"], -e["confidence"]))
+        detected_key, scale_pcs = detect_song_key(raw_guitar)
+
+        guitar_lead_ev = extract_hpf_lead_solo(bp_sess, guitar_st, other_st, sr, bpm, scale_pcs, passes)
         if len(guitar_lead_ev) < 3 and len(raw_guitar) >= 3:
             guitar_lead_ev = build_viterbi_lead_events(raw_guitar, scale_pcs, bpm, "ai-glead")
         guitar_poly_ev = raw_notes_to_track_events(raw_guitar, bpm, "ai-gpoly", "poly")
-        piano_guitar_fallback = len(guitar_lead_ev) > 0 or len(guitar_poly_ev) > 0
+
+        # Song-level fallback ONLY when Demucs routed an entire clean/acoustic guitar track into 'piano' with zero guitar elsewhere
+        if len(guitar_lead_ev) == 0 and len(guitar_poly_ev) == 0 and piano_rms >= 0.015:
+            raw_guitar = infer_basic_pitch(bp_sess, piano_mono, sr, min_midi=40, max_midi=88, local_chunk_norm=True)
+            detected_key, scale_pcs = detect_song_key(raw_guitar)
+            guitar_lead_ev = extract_hpf_lead_solo(
+                bp_sess, piano_st, np.zeros_like(piano_st), sr, bpm, scale_pcs, passes
+            )
+            if len(guitar_lead_ev) < 3 and len(raw_guitar) >= 3:
+                guitar_lead_ev = build_viterbi_lead_events(raw_guitar, scale_pcs, bpm, "ai-glead")
+            guitar_poly_ev = raw_notes_to_track_events(raw_guitar, bpm, "ai-gpoly", "poly")
+            piano_guitar_fallback = len(guitar_lead_ev) > 0 or len(guitar_poly_ev) > 0
+
+        raw_bass = infer_basic_pitch(bp_sess, bass_mono, sr, min_midi=28, max_midi=60)
+        bass_ev = raw_notes_to_track_events(raw_bass, bpm, "ai-bass", "lead")
+        raw_vox = infer_basic_pitch(bp_sess, vocals_mono, sr, min_midi=45, max_midi=84)
+        vox_ev = raw_notes_to_track_events(raw_vox, bpm, "ai-vox", "lead")
+        if piano_rms >= 0.015 and not piano_guitar_fallback:
+            raw_piano = infer_basic_pitch(bp_sess, piano_mono, sr, min_midi=36, max_midi=88, local_chunk_norm=True)
+            piano_ev = raw_notes_to_track_events(raw_piano, bpm, "ai-piano", "poly")
 
     if guitar_lead_ev:
         lead_stem_key = (
@@ -1100,8 +1571,6 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
             }
         )
 
-    raw_bass = infer_basic_pitch(bp_sess, bass_mono, sr, min_midi=28, max_midi=60)
-    bass_ev = raw_notes_to_track_events(raw_bass, bpm, "ai-bass", "lead")
     if bass_ev:
         tracks.append(
             {
@@ -1114,8 +1583,6 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
             }
         )
 
-    raw_vox = infer_basic_pitch(bp_sess, vocals_mono, sr, min_midi=45, max_midi=84)
-    vox_ev = raw_notes_to_track_events(raw_vox, bpm, "ai-vox", "lead")
     if vox_ev:
         tracks.append(
             {
@@ -1128,22 +1595,24 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
             }
         )
 
-    if piano_rms >= 0.015:
-        raw_piano = infer_basic_pitch(bp_sess, piano_mono, sr, min_midi=36, max_midi=88, local_chunk_norm=True)
-        piano_ev = raw_notes_to_track_events(raw_piano, bpm, "ai-piano", "poly")
-        if piano_ev:
-            tracks.append(
-                {
-                    "id": "piano",
-                    "name": f"Piano / Keys ({len(piano_ev)})",
-                    "role": "piano",
-                    "stemKey": "piano",
-                    "uncertainCount": sum(1 for e in piano_ev if e["uncertain"]),
-                    "events": piano_ev,
-                }
-            )
+    if piano_ev:
+        tracks.append(
+            {
+                "id": "piano",
+                "name": f"Piano / Keys ({len(piano_ev)})",
+                "role": "piano",
+                "stemKey": "piano",
+                "uncertainCount": sum(1 for e in piano_ev if e["uncertain"]),
+                "events": piano_ev,
+            }
+        )
 
     elapsed = round(time.time() - t_start, 2)
+    engine_str = (
+        f"htdemucs_6s + YourMT3+ MoE ({ENGINE.device})"
+        if used_yourmt3
+        else f"htdemucs_6s + basic-pitch-onnx ({ENGINE.device})"
+    )
     return {
         "jobId": job_id,
         "title": title,
@@ -1154,7 +1623,8 @@ def separate_and_transcribe(raw_bytes: bytes, filename: str, passes: int = 1) ->
         "passes": passes,
         "recoveredGapNotes": len(recovered),
         "guitarCoveragePct": coverage_pct,
-        "engine": f"htdemucs_6s + basic-pitch-onnx ({ENGINE.device})",
+        "engine": engine_str,
+        "gpuName": ENGINE.gpu_name,
         "device": ENGINE.device,
         "stems": stem_urls,
         "tracks": tracks,
@@ -1204,7 +1674,9 @@ class AiStudioHandler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {
                     "ok": True,
-                    "engine": f"htdemucs_6s + basic-pitch-onnx ({ENGINE.device})",
+                    "engine": ENGINE.engine_label(),
+                    "transcriber": "yourmt3+" if ENGINE.has_yourmt3() else "basic-pitch-onnx",
+                    "gpuName": ENGINE.gpu_name,
                     "device": ENGINE.device,
                     "stems": ["drums", "bass", "other", "vocals", "guitar", "piano"],
                 },
@@ -1275,9 +1747,23 @@ def run_self_test() -> int:
                 cur += 1
         matched = cur
 
+    ymt3_loaded = ENGINE.ymt3_model is not None
+    ymt3_gpu_notes = 0
+    if ymt3_loaded:
+        st_fb, sr_fb = decode_audio_to_stereo_44k(fb_wav.read_bytes(), ".wav")
+        ymt3_probe = infer_yourmt3_full_mix(
+            ENGINE.ymt3_model, np.mean(st_fb, axis=0), sr_fb, ENGINE.device, passes=1, bsz=8
+        )
+        ymt3_gpu_notes = len(ymt3_probe)
+
     res_sil = separate_and_transcribe(sil_wav.read_bytes(), "silence.wav", passes=1)
     summary = {
         "device": ENGINE.device,
+        "gpuName": ENGINE.gpu_name,
+        "engine": ENGINE.engine_label(),
+        "fixture_engine_used": res_fb["engine"],
+        "yourmt3_loaded": ymt3_loaded,
+        "yourmt3_gpu_notes": ymt3_gpu_notes,
         "passes": res_fb["passes"],
         "detectedKey": res_fb["detectedKey"],
         "recoveredGapNotes": res_fb["recoveredGapNotes"],
@@ -1290,7 +1776,8 @@ def run_self_test() -> int:
         "silence_tracks": len(res_sil["tracks"]),
     }
     print(json.dumps(summary, indent=2))
-    return 0 if (matched >= 6 and len(res_fb["tracks"]) >= 2 and len(res_sil["tracks"]) == 0) else 1
+    ymt3_ok = (not YOURMT3_CKPT.exists()) or (ymt3_loaded and ymt3_gpu_notes >= 15)
+    return 0 if (ymt3_ok and matched >= 7 and len(res_fb["tracks"]) >= 2 and len(res_sil["tracks"]) == 0) else 1
 
 
 def main() -> int:
