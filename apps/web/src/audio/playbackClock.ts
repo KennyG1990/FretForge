@@ -75,3 +75,70 @@ export function computeLoopBounds(
   }
   return { active: true, startBeat: 0, endBeat: maxBeat };
 }
+
+export function beatToSec(beat: number, bpm: number): number {
+  const safeBpm = Math.max(25, Number.isFinite(bpm) ? bpm : 90);
+  return Math.max(0, (beat * 60) / safeBpm);
+}
+
+export function secToBeat(sec: number, bpm: number): number {
+  const safeBpm = Math.max(25, Number.isFinite(bpm) ? bpm : 90);
+  return Math.max(0, (sec * safeBpm) / 60);
+}
+
+export interface SegmentBounds {
+  isolated: boolean;
+  startBeat: number;
+  endBeat: number;
+  startSec: number;
+  endSec: number;
+}
+
+/**
+ * Computes active isolated [Start, End] segment bounds in beats and seconds when valid A < B
+ * markers are active, falling back cleanly to the full [0, maxBeat] timeline otherwise.
+ */
+export function computeSegmentBounds(
+  segStartBeat: number | null,
+  segEndBeat: number | null,
+  maxBeat: number,
+  bpm: number
+): SegmentBounds {
+  if (
+    segStartBeat !== null &&
+    segEndBeat !== null &&
+    Number.isFinite(segStartBeat) &&
+    Number.isFinite(segEndBeat) &&
+    segEndBeat > segStartBeat + 0.25
+  ) {
+    const startBeat = Math.max(0, Math.min(maxBeat - 0.25, segStartBeat));
+    const endBeat = Math.min(maxBeat, Math.max(startBeat + 0.25, segEndBeat));
+    return {
+      isolated: true,
+      startBeat,
+      endBeat,
+      startSec: beatToSec(startBeat, bpm),
+      endSec: beatToSec(endBeat, bpm),
+    };
+  }
+  return {
+    isolated: false,
+    startBeat: 0,
+    endBeat: maxBeat,
+    startSec: 0,
+    endSec: beatToSec(maxBeat, bpm),
+  };
+}
+
+/**
+ * Filters note/chord events down to strictly the active isolated segment window.
+ */
+export function filterEventsToSegment<T extends { startBeat: number; durationBeats: number }>(
+  events: T[],
+  bounds: SegmentBounds
+): T[] {
+  if (!bounds.isolated) return events;
+  return events.filter(
+    (ev) => ev.startBeat >= bounds.startBeat - 0.125 && ev.startBeat <= bounds.endBeat + 0.05
+  );
+}

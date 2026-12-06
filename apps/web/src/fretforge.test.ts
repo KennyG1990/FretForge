@@ -3,7 +3,15 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, beforeEach } from "vitest";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-import { computeAudioSyncedBeat, reanchorPlaybackClock, computeLoopBounds } from "./audio/playbackClock";
+import {
+  beatToSec,
+  computeAudioSyncedBeat,
+  computeLoopBounds,
+  computeSegmentBounds,
+  filterEventsToSegment,
+  reanchorPlaybackClock,
+  secToBeat,
+} from "./audio/playbackClock";
 import { FretboardDiagram } from "./components/FretboardDiagram";
 import { TabHighway } from "./components/TabHighway";
 import { CHORD_LIBRARY, COURSE_1_LESSONS } from "./content/curriculum";
@@ -311,5 +319,28 @@ describe("Audio-synced TabHighway clock math (Unit 8)", () => {
       startBeat: 0,
       endBeat: 64,
     });
+  });
+
+  it("converts M:SS timestamps, computes isolated segment bounds, and filters segment events (Unit 10)", () => {
+    expect(beatToSec(180, 120)).toBeCloseTo(90.0, 6);
+    expect(secToBeat(125, 120)).toBeCloseTo(250.0, 6);
+
+    const bounds = computeSegmentBounds(1.5, 6.0, 16, 90);
+    expect(bounds.isolated).toBe(true);
+    expect(bounds.startBeat).toBe(1.5);
+    expect(bounds.endBeat).toBe(6.0);
+    expect(bounds.startSec).toBeCloseTo(1.0, 4);
+    expect(bounds.endSec).toBeCloseTo(4.0, 4);
+
+    expect(computeSegmentBounds(null, null, 16, 90).isolated).toBe(false);
+    expect(computeSegmentBounds(8.0, 4.0, 16, 90).isolated).toBe(false);
+
+    const mockEvents = [
+      { id: "e0", startBeat: 0.0, durationBeats: 0.5 },
+      { id: "e1", startBeat: 1.5, durationBeats: 0.5 },
+      { id: "e2", startBeat: 4.0, durationBeats: 0.5 },
+      { id: "e3", startBeat: 8.5, durationBeats: 0.5 },
+    ];
+    expect(filterEventsToSegment(mockEvents, bounds).map((e) => e.id)).toEqual(["e1", "e2"]);
   });
 });
