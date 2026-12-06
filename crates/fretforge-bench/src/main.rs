@@ -15,8 +15,8 @@ use fretforge_dsp::types::{
 use fretforge_dsp::FretForgeEngine;
 
 use synth::{
-    synth_clipped_overload, synth_karplus_strong, synth_pink_noise, synth_sine, synth_strum,
-    synth_white_noise, PluckParams,
+    synth_clipped_overload, synth_drum_loop, synth_karplus_strong, synth_pink_noise, synth_sine,
+    synth_strum, synth_white_noise, PluckParams,
 };
 use wav::{read_wav_mono_f32, write_wav_mono_i16};
 
@@ -559,6 +559,9 @@ struct TranscribeMetrics {
     riff_notes_expected: usize,
     chords_matched: usize,
     chords_expected: usize,
+    full_band_solo_matched: usize,
+    full_band_solo_expected: usize,
+    full_band_chords_matched: usize,
     silence_events: usize,
     noise_events: usize,
 }
@@ -598,7 +601,70 @@ fn run_transcribe_suite(fixtures_dir: &Path) -> TranscribeMetrics {
         }
     }
 
-    // 3. Negative silence + white noise must emit 0 events
+    // 3. Full-band stress mix (drums + Em->Am->C->G rhythm chords + guitar solo on top -> full_band_solo.wav)
+    let solo_midis = [64_i32, 67, 69, 71, 69, 67, 64, 62];
+    let beat_len = ((60.0 / 90.0) * sr as f32).round() as usize; // 90 BPM = 32,000 samples/beat
+    let solo_step = beat_len * 2;
+    let total_fb = solo_midis.len() * solo_step;
+    let mut fb_chords = Vec::with_capacity(total_fb);
+    for (idx, (_, freqs)) in prog_specs.iter().enumerate() {
+        fb_chords.extend_from_slice(&synth_strum(
+            sr,
+            freqs,
+            (beat_len * 4) as f32 / sr as f32,
+            16.0,
+            0.34,
+            7400 + idx as u64,
+        ));
+    }
+    fb_chords.resize(total_fb, 0.0);
+    let fb_drums = synth_drum_loop(sr, total_fb, 90.0, 7500);
+    let mut fb_solo = vec![0.0_f32; total_fb];
+    for (i, &m) in solo_midis.iter().enumerate() {
+        let note = synth_karplus_strong(
+            sr,
+            PluckParams {
+                freq_hz: midi_to_hz(m as f32, 440.0),
+                duration_sec: 1.25,
+                amplitude: 0.65,
+                brightness: 0.64,
+                decay: 0.998,
+                pick_pos: 0.22,
+                seed: 7600 + i as u64,
+            },
+        );
+        let offset = i * solo_step;
+        for (j, &v) in note.iter().enumerate() {
+            if offset + j < total_fb {
+                fb_solo[offset + j] = v;
+            }
+        }
+    }
+    let fb_mix: Vec<f32> = (0..total_fb)
+        .map(|i| (fb_chords[i] + fb_drums[i] * 0.55 + fb_solo[i]).clamp(-0.95, 0.95))
+        .collect();
+    write_wav_mono_i16(&fixtures_dir.join("full_band_solo.wav"), sr, &fb_mix)
+        .expect("write full_band_solo.wav");
+
+    let fb_lead_out = transcribe_song(&fb_mix, sr as f32, 440.0, TranscribeMode::SingleNote);
+    let mut fb_solo_cursor = 0_usize;
+    for chunk in fb_lead_out.flat_events.as_chunks::<EVENT_STRIDE>().0 {
+        let midi = chunk[3].round() as i32;
+        if fb_solo_cursor < solo_midis.len() && midi == solo_midis[fb_solo_cursor] {
+            fb_solo_cursor += 1;
+        }
+    }
+
+    let fb_chords_out = transcribe_song(&fb_mix, sr as f32, 440.0, TranscribeMode::ChordsOnly);
+    let mut fb_ch_cursor = 0_usize;
+    for chunk in fb_chords_out.flat_events.as_chunks::<EVENT_STRIDE>().0 {
+        let cid = chunk[3].round() as usize;
+        if fb_ch_cursor < prog_specs.len() && cid == prog_specs[fb_ch_cursor].0 {
+            fb_ch_cursor += 1;
+        }
+    }
+
+    // 4. Negative silence + white noise must emit 0 events
     let (sr_s, sil) = read_wav_mono_f32(&fixtures_dir.join("silence.wav")).expect("silence wav");
     let sil_out = transcribe_song(&sil, sr_s as f32, 440.0, TranscribeMode::Hybrid);
 
@@ -611,6 +677,9 @@ fn run_transcribe_suite(fixtures_dir: &Path) -> TranscribeMetrics {
         riff_notes_expected: expected_riff.len(),
         chords_matched: ch_cursor,
         chords_expected: prog_specs.len(),
+        full_band_solo_matched: fb_solo_cursor,
+        full_band_solo_expected: solo_midis.len(),
+        full_band_chords_matched: fb_ch_cursor,
         silence_events: sil_out.event_count(),
         noise_events: noi_out.event_count(),
     }
@@ -663,6 +732,8 @@ fn main() {
     let chord_gate = chord_acc >= 0.85 && chord_48.noise_false_positives == 0;
     let transcribe_gate = transcribe.riff_notes_matched >= 7
         && transcribe.chords_matched >= 3
+        && transcribe.full_band_solo_matched >= 6
+        && transcribe.full_band_chords_matched >= 3
         && transcribe.silence_events == 0
         && transcribe.noise_events == 0;
 
@@ -732,6 +803,9 @@ fn main() {
     "riff_notes_expected": {},
     "chords_matched": {},
     "chords_expected": {},
+    "full_band_solo_matched": {},
+    "full_band_solo_expected": {},
+    "full_band_chords_matched": {},
     "silence_events": {},
     "noise_events": {}
   }}
@@ -776,6 +850,9 @@ fn main() {
         transcribe.riff_notes_expected,
         transcribe.chords_matched,
         transcribe.chords_expected,
+        transcribe.full_band_solo_matched,
+        transcribe.full_band_solo_expected,
+        transcribe.full_band_chords_matched,
         transcribe.silence_events,
         transcribe.noise_events,
     );

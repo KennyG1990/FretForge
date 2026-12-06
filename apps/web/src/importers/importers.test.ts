@@ -167,6 +167,47 @@ E|---0--------|
     expect(silRes.song.events.length).toBe(0);
   });
 
+  it("extracts lead guitar solo, rhythm chords, and bass from full_band_solo.wav via Rust WASM", async () => {
+    const wasmPath = resolve(process.cwd(), "public/wasm/fretforge_dsp.wasm");
+    const fullBandPath = resolve(process.cwd(), "../../fixtures/v1/full_band_solo.wav");
+
+    const wasmBytes = readFileSync(wasmPath).buffer as ArrayBuffer;
+    const fullBand = decodeWav16Mono(readFileSync(fullBandPath));
+
+    const leadRes = await transcribeMonoSamplesWithWasm(
+      wasmBytes,
+      fullBand.samples,
+      fullBand.sampleRate,
+      440,
+      "notes",
+      "Full Band Lead"
+    );
+    const soloPitches = leadRes.song.events.flatMap((e) => e.midiPitches);
+    expect(leadRes.song.events.length).toBeGreaterThanOrEqual(6);
+    expect(soloPitches.some((m) => m >= 62 && m <= 71)).toBe(true);
+
+    const chordRes = await transcribeMonoSamplesWithWasm(
+      wasmBytes,
+      fullBand.samples,
+      fullBand.sampleRate,
+      440,
+      "chords",
+      "Full Band Chords"
+    );
+    expect(chordRes.song.events.length).toBeGreaterThanOrEqual(3);
+    expect(chordRes.song.events.some((e) => e.kind === "chord")).toBe(true);
+
+    const bassRes = await transcribeMonoSamplesWithWasm(
+      wasmBytes,
+      fullBand.samples,
+      fullBand.sampleRate,
+      440,
+      "bass",
+      "Full Band Bass"
+    );
+    expect(bassRes.song.events.length).toBeGreaterThan(0);
+  });
+
   it("persists customSongs cleanly in profileStore", () => {
     window.localStorage.clear();
     const res = parseAsciiTab("e|--0--|\nB|--0--|\nG|--0--|\nD|--2--|\nA|--2--|\nE|--0--|", "Saved Em", 80);

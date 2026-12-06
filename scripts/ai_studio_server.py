@@ -1,0 +1,882 @@
+#!/usr/bin/env python3
+"""
+FretForge Local AI 6-Stem Separation & Polyphonic Audio-to-Tab Studio (127.0.0.1:4174).
+100% local execution: Demucs v4 (htdemucs_6s) + Spotify Basic Pitch (nmp.onnx).
+Zero cloud API calls; audio never leaves this PC.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import deque
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import uuid
+from typing import Any
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+MODELS_DIR = ROOT / ".models"
+TORCH_HOME_DIR = MODELS_DIR / "torch"
+BP_ONNX_PATH = MODELS_DIR / "basic_pitch" / "nmp.onnx"
+STEMS_ROOT = ROOT / ".tmp_stems"
+
+os.environ.setdefault("TORCH_HOME", str(TORCH_HOME_DIR))
+
+import numpy as np  # noqa: E402
+import onnxruntime as ort  # noqa: E402
+import soundfile as sf  # noqa: E402
+import torch  # noqa: E402
+from scipy import signal  # noqa: E402
+from demucs.apply import apply_model  # noqa: E402
+from demucs.pretrained import get_model  # noqa: E402
+
+STANDARD_OPEN_MIDI = [40, 45, 50, 55, 59, 64]
+NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+BP_SR = 22050
+BP_WIN_SAMPLES = 43844
+BP_FRAMES_PER_WIN = 172
+BP_FRAME_SAMPLES = 256
+BP_HOP_FRAMES = 140
+BP_HOP_SAMPLES = BP_HOP_FRAMES * BP_FRAME_SAMPLES
+BP_TRIM = 16  # keep frames [16..156] per overlapping window
+
+
+def midi_to_note_name(midi: int) -> str:
+    names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    return f"{names[midi % 12]}{(midi // 12) - 1}"
+
+
+def fold_to_range(midi: int, lo: int = 40, hi: int = 84) -> int:
+    m = int(round(midi))
+    while m < lo:
+        m += 12
+    while m > hi:
+        m -= 12
+    return m
+
+
+def optimize_fingering(midis: list[int]) -> list[tuple[int, int]]:
+    if not midis:
+        return []
+    cands: list[list[tuple[int, int]]] = []
+    for raw in midis:
+        m = fold_to_range(raw, 40, 84)
+        opts = []
+        for s_idx, open_m in enumerate(STANDARD_OPEN_MIDI):
+            fret = m - open_m
+            if 0 <= fret <= 22:
+                opts.append((s_idx, fret))
+        if not opts:
+            opts.append((5, 0))
+        cands.append(opts)
+
+    dp: list[list[float]] = [[math.inf] * len(o) for o in cands]
+    back: list[list[int]] = [[0] * len(o) for o in cands]
+    for j, (_, fret) in enumerate(cands[0]):
+        dp[0][j] = 0.35 * fret
+
+    for i in range(1, len(cands)):
+        for j, (cur_s, cur_f) in enumerate(cands[i]):
+            base = 0.35 * cur_f
+            for k, (prev_s, prev_f) in enumerate(cands[i - 1]):
+                cost = dp[i - 1][k] + base + 1.2 * abs(cur_f - prev_f) + 0.45 * abs(cur_s - prev_s)
+                if cost < dp[i][j]:
+                    dp[i][j] = cost
+                    back[i][j] = k
+
+    last = len(cands) - 1
+    best_j = min(range(len(dp[last])), key=lambda j: dp[last][j])
+    out: list[tuple[int, int]] = [(0, 0)] * len(cands)
+    cur_j = best_j
+    for i in range(last, -1, -1):
+        out[i] = cands[i][cur_j]
+        if i > 0:
+            cur_j = back[i][cur_j]
+    return out
+
+
+def probe_torch_device() -> str:
+    if not torch.cuda.is_available():
+        return "cpu"
+    try:
+        x = torch.randn(1, 2, 1024, device="cuda")
+        _ = torch.fft.rfft(x)
+        _ = torch.nn.functional.conv1d(x, torch.randn(2, 2, 3, device="cuda"))
+        return "cuda"
+    except Exception:
+        return "cpu"
+
+
+class AiEngineHolder:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.device = probe_torch_device()
+        self.demucs_model: Any = None
+        self.bp_sess: ort.InferenceSession | None = None
+        self.recent_jobs: deque[str] = deque(maxlen=6)
+
+    def ensure_loaded(self) -> tuple[Any, ort.InferenceSession]:
+        with self.lock:
+            if self.demucs_model is None:
+                model = get_model("htdemucs_6s")
+                model.to(self.device)
+                model.eval()
+                self.demucs_model = model
+            if self.bp_sess is None:
+                if not BP_ONNX_PATH.exists():
+                    raise FileNotFoundError(f"Basic Pitch ONNX model missing at {BP_ONNX_PATH}")
+                self.bp_sess = ort.InferenceSession(
+                    str(BP_ONNX_PATH), providers=["CPUExecutionProvider"]
+                )
+            return self.demucs_model, self.bp_sess
+
+
+ENGINE = AiEngineHolder()
+
+
+def decode_audio_to_stereo_44k(raw_bytes: bytes, ext_hint: str) -> tuple[np.ndarray, int]:
+    """Decodes MP3/WAV/M4A/FLAC/OGG to stereo float32 @ 44100 Hz via soundfile or ffmpeg."""
+    if shutil.which("ffmpeg"):
+        with tempfile.TemporaryDirectory() as td:
+            in_path = pathlib.Path(td) / f"input{ext_hint or '.bin'}"
+            out_path = pathlib.Path(td) / "decoded.wav"
+            in_path.write_bytes(raw_bytes)
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-v",
+                    "error",
+                    "-i",
+                    str(in_path),
+                    "-ac",
+                    "2",
+                    "-ar",
+                    "44100",
+                    "-f",
+                    "wav",
+                    "-acodec",
+                    "pcm_f32le",
+                    str(out_path),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            audio, sr = sf.read(str(out_path), dtype="float32", always_2d=True)
+            return audio.T, int(sr)  # (2, N)
+
+    with tempfile.TemporaryDirectory() as td:
+        in_path = pathlib.Path(td) / f"input{ext_hint or '.wav'}"
+        in_path.write_bytes(raw_bytes)
+        audio, sr = sf.read(str(in_path), dtype="float32", always_2d=True)
+        if audio.shape[1] == 1:
+            audio = np.repeat(audio, 2, axis=1)
+        elif audio.shape[1] > 2:
+            audio = audio[:, :2]
+        if sr != 44100:
+            audio = signal.resample_poly(audio, 44100, sr, axis=0).astype(np.float32)
+            sr = 44100
+        return audio.T, int(sr)
+
+
+def estimate_bpm_from_mono(mono: np.ndarray, sr: int) -> float:
+    hop = 512
+    n_hops = len(mono) // hop
+    if n_hops < 32:
+        return 90.0
+    blocks = mono[: n_hops * hop].reshape(n_hops, hop)
+    rms = np.sqrt(np.mean(blocks * blocks, axis=1) + 1e-12)
+    db = 20.0 * np.log10(rms)
+    nov = np.maximum(0.0, np.diff(db, prepend=db[0]))
+    nov[db < -46.0] = 0.0
+    if float(nov.sum()) < 3.0:
+        return 90.0
+    hop_rate = sr / hop
+    min_lag = max(2, int(round((60.0 / 180.0) * hop_rate)))
+    max_lag = min(n_hops // 2, int(round(hop_rate)))
+    if min_lag >= max_lag:
+        return 90.0
+    best_bpm = 90.0
+    best_score = -1.0
+    for lag in range(min_lag, max_lag + 1):
+        sc = float(np.mean(nov[:-lag] * nov[lag:]))
+        bpm_cand = 60.0 * hop_rate / lag
+        prior = 1.0 + 0.08 * math.exp(-(((bpm_cand - 104.0) / 35.0) ** 2))
+        if sc * prior > best_score:
+            best_score = sc * prior
+            best_bpm = bpm_cand
+    return float(max(60, min(180, round(best_bpm))))
+
+
+def infer_basic_pitch(
+    sess: ort.InferenceSession, mono_audio: np.ndarray, sr: int, min_midi: int = 28, max_midi: int = 88
+) -> list[dict[str, Any]]:
+    if len(mono_audio) < int(sr * 0.2):
+        return []
+    rms = float(np.sqrt(np.mean(mono_audio * mono_audio)))
+    if rms < 0.0025:
+        return []
+
+    if sr != BP_SR:
+        g = math.gcd(BP_SR, sr)
+        y22 = signal.resample_poly(mono_audio, BP_SR // g, sr // g).astype(np.float32)
+    else:
+        y22 = mono_audio.astype(np.float32, copy=False)
+
+    # Peak-normalize modestly if stem is quiet so ONNX sensitivity stays uniform without boosting tiny noise
+    peak = float(np.max(np.abs(y22)))
+    if peak > 0.01:
+        y22 = (y22 * min(2.2, 0.75 / peak)).astype(np.float32)
+
+    pad_left = BP_TRIM * BP_FRAME_SAMPLES
+    y_padded = np.pad(y22, (pad_left, BP_WIN_SAMPLES), mode="constant")
+    n_chunks = max(1, math.ceil((len(y22)) / BP_HOP_SAMPLES))
+    total_frames = n_chunks * BP_HOP_FRAMES + 32
+
+    note_acc = np.zeros((total_frames, 88), dtype=np.float32)
+    onset_acc = np.zeros((total_frames, 88), dtype=np.float32)
+    counts = np.zeros((total_frames, 1), dtype=np.float32)
+
+    in_name = sess.get_inputs()[0].name
+    batch_inputs = []
+    batch_starts = []
+
+    for c_idx in range(n_chunks):
+        s_pos = c_idx * BP_HOP_SAMPLES
+        seg = y_padded[s_pos : s_pos + BP_WIN_SAMPLES]
+        if len(seg) < BP_WIN_SAMPLES:
+            seg = np.pad(seg, (0, BP_WIN_SAMPLES - len(seg)))
+        batch_inputs.append(seg[:, None])
+        batch_starts.append(c_idx * BP_HOP_FRAMES)
+
+        if len(batch_inputs) == 8 or c_idx == n_chunks - 1:
+            inp = np.stack(batch_inputs, axis=0)
+            outs = {o.name: v for o, v in zip(sess.get_outputs(), sess.run(None, {in_name: inp}))}
+            notes_b = outs["StatefulPartitionedCall:1"]
+            onsets_b = outs["StatefulPartitionedCall:2"]
+            for b_i, f_start in enumerate(batch_starts):
+                end_trim = BP_FRAMES_PER_WIN - BP_TRIM
+                span = end_trim - BP_TRIM
+                dst_s = f_start
+                dst_e = min(total_frames, dst_s + span)
+                take = dst_e - dst_s
+                if take > 0:
+                    note_acc[dst_s:dst_e] += notes_b[b_i, BP_TRIM : BP_TRIM + take]
+                    onset_acc[dst_s:dst_e] += onsets_b[b_i, BP_TRIM : BP_TRIM + take]
+                    counts[dst_s:dst_e] += 1.0
+            batch_inputs.clear()
+            batch_starts.clear()
+
+    valid = counts[:, 0] > 0
+    note_acc[valid] /= counts[valid]
+    onset_acc[valid] /= counts[valid]
+
+    used_frames = min(total_frames, int(math.ceil(len(y22) / BP_FRAME_SAMPLES)) + 2)
+    notes_p = note_acc[:used_frames]
+    onsets_p = onset_acc[:used_frames]
+    frame_sec = BP_FRAME_SAMPLES / BP_SR
+
+    raw_events: list[dict[str, Any]] = []
+    lo_idx = max(0, min_midi - 21)
+    hi_idx = min(87, max_midi - 21)
+
+    for m_idx in range(lo_idx, hi_idx + 1):
+        midi = 21 + m_idx
+        n_col = notes_p[:, m_idx]
+        o_col = onsets_p[:, m_idx]
+        # Find local onset peaks
+        onset_peaks = []
+        for t in range(1, used_frames - 1):
+            if o_col[t] >= 0.36 and o_col[t] >= o_col[t - 1] and o_col[t] >= o_col[t + 1]:
+                if n_col[min(t + 1, used_frames - 1)] >= 0.28 or o_col[t] >= 0.45:
+                    onset_peaks.append(t)
+
+        occupied = np.zeros(used_frames, dtype=bool)
+        for p_idx, t0 in enumerate(onset_peaks):
+            next_on = onset_peaks[p_idx + 1] if p_idx + 1 < len(onset_peaks) else used_frames
+            t_end = t0 + 1
+            while t_end < next_on:
+                if n_col[t_end] >= 0.28:
+                    t_end += 1
+                elif t_end + 1 < next_on and n_col[t_end + 1] >= 0.34:
+                    t_end += 2
+                else:
+                    break
+            dur_s = (t_end - t0) * frame_sec
+            if dur_s >= 0.08:
+                occupied[t0:t_end] = True
+                conf = float(min(0.99, max(0.50, 0.55 * float(np.max(n_col[t0:t_end])) + 0.45 * float(o_col[t0]))))
+                raw_events.append(
+                    {"start_sec": t0 * frame_sec, "dur_sec": dur_s, "midi": midi, "confidence": conf}
+                )
+
+        # Pick up strong sustained legato notes that missed onset gate
+        t = 0
+        while t < used_frames:
+            if occupied[t] or n_col[t] < 0.54:
+                t += 1
+                continue
+            t0 = t
+            while t < used_frames and not occupied[t] and n_col[t] >= 0.32:
+                t += 1
+            dur_s = (t - t0) * frame_sec
+            if dur_s >= 0.14:
+                conf = float(min(0.95, 0.9 * float(np.mean(n_col[t0:t]))))
+                raw_events.append(
+                    {"start_sec": t0 * frame_sec, "dur_sec": dur_s, "midi": midi, "confidence": conf}
+                )
+
+    raw_events.sort(key=lambda e: (e["start_sec"], -e["confidence"]))
+    return raw_events
+
+
+def raw_notes_to_track_events(
+    raw_notes: list[dict[str, Any]], bpm: float, prefix: str, mode: str
+) -> list[dict[str, Any]]:
+    if not raw_notes:
+        return []
+    beat_sec = 60.0 / max(40.0, bpm)
+
+    # Quantize on 1/16 beat grid
+    quantized: list[dict[str, Any]] = []
+    for n in raw_notes:
+        sb = round((n["start_sec"] / beat_sec) * 4.0) / 4.0
+        db = max(0.25, min(8.0, round((n["dur_sec"] / beat_sec) * 4.0) / 4.0))
+        quantized.append(
+            {
+                "startBeat": float(max(0.0, sb)),
+                "durationBeats": float(db),
+                "midi": fold_to_range(n["midi"], 40, 84),
+                "confidence": round(float(n["confidence"]), 2),
+            }
+        )
+    quantized.sort(key=lambda x: (x["startBeat"], -x["midi"]))
+
+    if mode == "lead":
+        # Pick the prominent melodic/solo voice per rhythmic step
+        groups: list[list[dict[str, Any]]] = []
+        for item in quantized:
+            if groups and abs(item["startBeat"] - groups[-1][0]["startBeat"]) <= 0.15:
+                groups[-1].append(item)
+            else:
+                groups.append([item])
+
+        lead_items = []
+        for grp in groups:
+            best = max(grp, key=lambda x: (x["midi"] >= 55, x["midi"] * 0.015 + x["confidence"]))
+            lead_items.append(best)
+
+        positions = optimize_fingering([it["midi"] for it in lead_items])
+        out = []
+        for i, (it, (s_idx, fret)) in enumerate(zip(lead_items, positions)):
+            conf = it["confidence"]
+            out.append(
+                {
+                    "id": f"{prefix}-{i + 1}",
+                    "label": midi_to_note_name(it["midi"]),
+                    "kind": "note",
+                    "midiPitches": [it["midi"]],
+                    "stringIndex": s_idx,
+                    "fret": fret,
+                    "startBeat": it["startBeat"],
+                    "durationBeats": it["durationBeats"],
+                    "pitchToleranceCents": 50,
+                    "timingWindowMs": 260,
+                    "confidence": conf,
+                    "uncertain": conf < 0.72,
+                }
+            )
+        return out
+
+    # Polyphonic grouping (notes + multi-note chords)
+    groups: list[list[dict[str, Any]]] = []
+    for item in quantized:
+        if groups and abs(item["startBeat"] - groups[-1][0]["startBeat"]) <= 0.12:
+            if not any(x["midi"] == item["midi"] for x in groups[-1]):
+                groups[-1].append(item)
+        else:
+            groups.append([item])
+
+    prim_midis = [g[0]["midi"] for g in groups]
+    positions = optimize_fingering(prim_midis)
+    out = []
+    for i, (grp, (s_idx, fret)) in enumerate(zip(groups, positions)):
+        midis = sorted(x["midi"] for x in grp)
+        conf = round(float(sum(x["confidence"] for x in grp) / len(grp)), 2)
+        dur = max(x["durationBeats"] for x in grp)
+        sb = grp[0]["startBeat"]
+        if len(midis) == 1:
+            out.append(
+                {
+                    "id": f"{prefix}-{i + 1}",
+                    "label": midi_to_note_name(midis[0]),
+                    "kind": "note",
+                    "midiPitches": midis,
+                    "stringIndex": s_idx,
+                    "fret": fret,
+                    "startBeat": sb,
+                    "durationBeats": dur,
+                    "pitchToleranceCents": 50,
+                    "timingWindowMs": 260,
+                    "confidence": conf,
+                    "uncertain": conf < 0.72,
+                }
+            )
+        else:
+            mask = 0
+            for m in midis:
+                mask |= 1 << (m % 12)
+            out.append(
+                {
+                    "id": f"{prefix}-{i + 1}",
+                    "label": "+".join(midi_to_note_name(m) for m in midis[:3]),
+                    "kind": "chord",
+                    "chordName": midi_to_note_name(midis[0]),
+                    "chordMask": mask,
+                    "midiPitches": midis,
+                    "stringIndex": s_idx,
+                    "fret": fret,
+                    "startBeat": sb,
+                    "durationBeats": dur,
+                    "pitchToleranceCents": 55,
+                    "timingWindowMs": 320,
+                    "confidence": conf,
+                    "uncertain": conf < 0.72,
+                }
+            )
+    return out
+
+
+def extract_chords_from_harmonic_stem(mono: np.ndarray, sr: int, bpm: float) -> list[dict[str, Any]]:
+    n_fft = 8192
+    win_len = 4096
+    if len(mono) < win_len:
+        return []
+    rms_all = float(np.sqrt(np.mean(mono * mono)))
+    if rms_all < 0.0025:
+        return []
+
+    hann = np.hanning(win_len).astype(np.float32)
+    step_beats = 2.0
+    step_samples = max(512, int(round((60.0 / bpm) * step_beats * sr)))
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr)
+    valid_bins = (freqs >= 74.0) & (freqs <= 1250.0)
+    v_freqs = freqs[valid_bins]
+    midi_bins = 69.0 + 12.0 * np.log2(np.maximum(1.0, v_freqs) / 440.0)
+    nearest_midi = np.round(midi_bins).astype(int)
+    pc_map = nearest_midi % 12
+    good_tune = np.abs(midi_bins - nearest_midi) <= 0.36
+    band_w = np.where(v_freqs <= 420.0, 1.15, 0.68).astype(np.float32)
+
+    raw_chords: list[tuple[float, int | None, float]] = []
+    pos = 0
+    beat = 0.0
+    while pos + win_len <= len(mono):
+        accum = np.zeros(12, dtype=np.float32)
+        sub_cnt = 0
+        for frac in (0.12, 0.42, 0.72):
+            off = min(len(mono) - win_len, pos + int(step_samples * frac))
+            seg = mono[off : off + win_len]
+            if float(np.sqrt(np.mean(seg * seg))) < 0.004:
+                continue
+            spec = np.abs(np.fft.rfft(seg * hann, n=n_fft))[valid_bins]
+            m_max = float(np.max(spec))
+            if m_max < 1e-4:
+                continue
+            chroma = np.zeros(12, dtype=np.float32)
+            weights = np.log1p(24.0 * (spec / m_max)) * band_w
+            for pc in range(12):
+                mask = good_tune & (pc_map == pc) & (spec >= m_max * 0.04)
+                if np.any(mask):
+                    chroma[pc] = float(np.sum(weights[mask]))
+            # 3rd-harmonic bleed attenuation
+            raw_c = chroma.copy()
+            for pc in range(12):
+                fifth = (pc + 7) % 12
+                chroma[fifth] = max(0.0, chroma[fifth] - min(chroma[fifth] * 0.55, raw_c[pc] * 0.28))
+            accum += chroma
+            sub_cnt += 1
+
+        best_cid = None
+        best_conf = 0.0
+        total = float(np.sum(accum))
+        if sub_cnt > 0 and total > 1e-5:
+            best_score = 0.0
+            for cid in range(24):
+                root = cid % 12
+                is_min = cid >= 12
+                third = (root + (3 if is_min else 4)) % 12
+                fifth = (root + 7) % 12
+                if min(accum[root], accum[third]) < total * 0.06:
+                    continue
+                in_e = accum[root] + accum[third] + accum[fifth]
+                out_e = max(0.0, total - in_e)
+                sc = (1.15 * accum[root] + 1.05 * accum[third] + 0.85 * accum[fifth]) / total - 0.30 * (out_e / total)
+                if sc > best_score:
+                    best_score = sc
+                    best_cid = cid
+            if best_score >= 0.34:
+                best_conf = round(float(min(0.98, max(0.50, best_score))), 2)
+            else:
+                best_cid = None
+
+        raw_chords.append((beat, best_cid, best_conf))
+        pos += step_samples
+        beat += step_beats
+
+    merged: list[tuple[float, float, int, float]] = []
+    for b, cid, conf in raw_chords:
+        if cid is None:
+            continue
+        if merged and merged[-1][2] == cid and abs(merged[-1][0] + merged[-1][1] - b) < 0.15:
+            sb, db, _, prev_c = merged[-1]
+            merged[-1] = (sb, db + step_beats, cid, round(0.5 * (prev_c + conf), 2))
+        else:
+            merged.append((b, step_beats, cid, conf))
+
+    events = []
+    for i, (sb, db, cid, conf) in enumerate(merged):
+        root = cid % 12
+        is_min = cid >= 12
+        third = (root + (3 if is_min else 4)) % 12
+        fifth = (root + 7) % 12
+        name = f"{NOTE_NAMES[root]}{'m' if is_min else ''}"
+        mask = (1 << root) | (1 << third) | (1 << fifth)
+        root_midi = 40 + ((root - 4 + 12) % 12)
+        pitches = [root_midi, root_midi + 7, root_midi + 12, root_midi + (3 if is_min else 4) + 12]
+        bass_str = 0 if 4 <= root <= 7 else (1 if (root >= 8 or root == 0) else 2)
+        events.append(
+            {
+                "id": f"ai-ch-{i + 1}",
+                "label": name,
+                "kind": "chord",
+                "chordName": name,
+                "chordMask": mask,
+                "midiPitches": pitches,
+                "stringIndex": bass_str,
+                "fret": 0,
+                "startBeat": float(sb),
+                "durationBeats": float(db),
+                "pitchToleranceCents": 55,
+                "timingWindowMs": 320,
+                "confidence": conf,
+                "uncertain": conf < 0.72,
+            }
+        )
+    return events
+
+
+def separate_and_transcribe(raw_bytes: bytes, filename: str) -> dict[str, Any]:
+    t_start = time.time()
+    ext = pathlib.Path(filename).suffix.lower() or ".wav"
+    title = pathlib.Path(filename).stem or "AI Separated Song"
+    stereo, sr = decode_audio_to_stereo_44k(raw_bytes, ext)
+    duration_sec = stereo.shape[1] / float(sr)
+
+    mono_full = np.mean(stereo, axis=0)
+    rms_all = float(np.sqrt(np.mean(mono_full * mono_full)))
+    if rms_all < 0.002 or duration_sec < 0.25:
+        return {
+            "jobId": "",
+            "title": title,
+            "bpm": 90,
+            "durationSec": round(duration_sec, 2),
+            "engine": f"htdemucs_6s + basic-pitch ({ENGINE.device})",
+            "device": ENGINE.device,
+            "stems": {},
+            "tracks": [],
+        }
+
+    model, bp_sess = ENGINE.ensure_loaded()
+    wav_tensor = torch.from_numpy(stereo).unsqueeze(0).to(ENGINE.device)  # (1, 2, N)
+
+    with torch.no_grad():
+        sources = apply_model(model, wav_tensor, device=ENGINE.device, shifts=0, split=True, overlap=0.25)[0]
+
+    source_names: list[str] = list(model.sources)  # ['drums', 'bass', 'other', 'vocals', 'guitar', 'piano']
+    stems_np: dict[str, np.ndarray] = {}
+    for idx, name in enumerate(source_names):
+        stems_np[name] = sources[idx].cpu().numpy()  # (2, N)
+
+    # Save playable WAV stems locally
+    job_id = uuid.uuid4().hex[:12]
+    job_dir = STEMS_ROOT / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    if len(ENGINE.recent_jobs) >= (ENGINE.recent_jobs.maxlen or 6):
+        old_id = ENGINE.recent_jobs.popleft()
+        shutil.rmtree(STEMS_ROOT / old_id, ignore_errors=True)
+    ENGINE.recent_jobs.append(job_id)
+
+    backing_no_guitar = stereo - stems_np.get("guitar", np.zeros_like(stereo))
+    stem_urls: dict[str, str] = {}
+    to_save = {
+        "full": stereo,
+        "guitar": stems_np.get("guitar", np.zeros_like(stereo)),
+        "backing_no_guitar": backing_no_guitar,
+        "bass": stems_np.get("bass", np.zeros_like(stereo)),
+        "vocals": stems_np.get("vocals", np.zeros_like(stereo)),
+    }
+    for s_key, arr in to_save.items():
+        p = job_dir / f"{s_key}.wav"
+        sf.write(str(p), np.clip(arr.T, -0.99, 0.99), sr, subtype="PCM_16")
+        stem_urls[s_key] = f"/api/stems/{job_id}/{s_key}.wav"
+
+    drums_mono = np.mean(stems_np.get("drums", stereo), axis=0)
+    bpm = estimate_bpm_from_mono(drums_mono if float(np.sqrt(np.mean(drums_mono * drums_mono))) > 0.005 else mono_full, sr)
+
+    guitar_mono = np.mean(stems_np.get("guitar", np.zeros_like(stereo)), axis=0)
+    piano_mono = np.mean(stems_np.get("piano", np.zeros_like(stereo)), axis=0)
+    other_mono = np.mean(stems_np.get("other", np.zeros_like(stereo)), axis=0)
+    bass_mono = np.mean(stems_np.get("bass", np.zeros_like(stereo)), axis=0)
+    vocals_mono = np.mean(stems_np.get("vocals", np.zeros_like(stereo)), axis=0)
+
+    tracks: list[dict[str, Any]] = []
+
+    raw_guitar = infer_basic_pitch(bp_sess, guitar_mono, sr, min_midi=40, max_midi=88)
+    guitar_lead_ev = raw_notes_to_track_events(raw_guitar, bpm, "ai-glead", "lead")
+    guitar_poly_ev = raw_notes_to_track_events(raw_guitar, bpm, "ai-gpoly", "poly")
+
+    # If Demucs routed guitar solo frequencies partially into 'other', extract upper harmonic lead from guitar+other too
+    if len(guitar_lead_ev) < 3 and float(np.sqrt(np.mean(other_mono * other_mono))) > 0.005:
+        raw_other = infer_basic_pitch(bp_sess, guitar_mono + 0.7 * other_mono, sr, min_midi=48, max_midi=88)
+        other_lead_ev = raw_notes_to_track_events(raw_other, bpm, "ai-golead", "lead")
+        if len(other_lead_ev) > len(guitar_lead_ev):
+            guitar_lead_ev = other_lead_ev
+
+    if guitar_lead_ev:
+        tracks.append(
+            {
+                "id": "lead",
+                "name": f"Guitar Lead / Solo ({len(guitar_lead_ev)})",
+                "role": "lead",
+                "stemKey": "guitar",
+                "uncertainCount": sum(1 for e in guitar_lead_ev if e["uncertain"]),
+                "events": guitar_lead_ev,
+            }
+        )
+    if guitar_poly_ev:
+        tracks.append(
+            {
+                "id": "poly_guitar",
+                "name": f"Guitar Full (Polyphonic · {len(guitar_poly_ev)})",
+                "role": "poly_guitar",
+                "stemKey": "guitar",
+                "uncertainCount": sum(1 for e in guitar_poly_ev if e["uncertain"]),
+                "events": guitar_poly_ev,
+            }
+        )
+
+    harmonic_mix = guitar_mono + 0.75 * piano_mono + 0.55 * other_mono
+    chord_ev = extract_chords_from_harmonic_stem(harmonic_mix, sr, bpm)
+    if chord_ev:
+        tracks.append(
+            {
+                "id": "chords",
+                "name": f"Rhythm Chords ({len(chord_ev)})",
+                "role": "chords",
+                "stemKey": "backing_no_guitar",
+                "uncertainCount": sum(1 for e in chord_ev if e["uncertain"]),
+                "events": chord_ev,
+            }
+        )
+
+    raw_bass = infer_basic_pitch(bp_sess, bass_mono, sr, min_midi=28, max_midi=60)
+    bass_ev = raw_notes_to_track_events(raw_bass, bpm, "ai-bass", "lead")
+    if bass_ev:
+        tracks.append(
+            {
+                "id": "bass",
+                "name": f"Bass Line ({len(bass_ev)})",
+                "role": "bass",
+                "stemKey": "bass",
+                "uncertainCount": sum(1 for e in bass_ev if e["uncertain"]),
+                "events": bass_ev,
+            }
+        )
+
+    raw_vox = infer_basic_pitch(bp_sess, vocals_mono, sr, min_midi=45, max_midi=84)
+    vox_ev = raw_notes_to_track_events(raw_vox, bpm, "ai-vox", "lead")
+    if vox_ev:
+        tracks.append(
+            {
+                "id": "vocals",
+                "name": f"Vocal Melody ({len(vox_ev)})",
+                "role": "vocals",
+                "stemKey": "vocals",
+                "uncertainCount": sum(1 for e in vox_ev if e["uncertain"]),
+                "events": vox_ev,
+            }
+        )
+
+    elapsed = round(time.time() - t_start, 2)
+    return {
+        "jobId": job_id,
+        "title": title,
+        "bpm": int(round(bpm)),
+        "durationSec": round(duration_sec, 2),
+        "elapsedSec": elapsed,
+        "engine": f"htdemucs_6s + basic-pitch-onnx ({ENGINE.device})",
+        "device": ENGINE.device,
+        "stems": stem_urls,
+        "tracks": tracks,
+    }
+
+
+def is_allowed_origin(origin: str) -> bool:
+    if not origin:
+        return False
+    p = urllib.parse.urlparse(origin)
+    return p.scheme in ("http", "https") and p.hostname in ("127.0.0.1", "localhost")
+
+
+class AiStudioHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _send_cors(self) -> None:
+        origin = self.headers.get("Origin", "")
+        if is_allowed_origin(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename")
+
+    def _send_json(self, code: int, payload: Any) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self._send_cors()
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._send_cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/health":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "engine": f"htdemucs_6s + basic-pitch-onnx ({ENGINE.device})",
+                    "device": ENGINE.device,
+                    "stems": ["drums", "bass", "other", "vocals", "guitar", "piano"],
+                },
+            )
+            return
+
+        if parsed.path.startswith("/api/stems/"):
+            parts = [p for p in parsed.path[len("/api/stems/") :].split("/") if p]
+            if len(parts) == 2:
+                job_id, wav_name = parts
+                if job_id.isalnum() and wav_name.endswith(".wav") and "/" not in wav_name and "\\" not in wav_name:
+                    target = (STEMS_ROOT / job_id / wav_name).resolve()
+                    if STEMS_ROOT.resolve() in target.parents and target.exists():
+                        data = target.read_bytes()
+                        self.send_response(HTTPStatus.OK)
+                        self._send_cors()
+                        self.send_header("Content-Type", "audio/wav")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Stem file not found."})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown route."})
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path != "/api/separate-and-transcribe":
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown route."})
+            return
+
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0 or length > 200 * 1024 * 1024:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid or oversized audio payload (max 200 MB)."})
+            return
+
+        filename = urllib.parse.unquote(self.headers.get("X-Filename", "song.wav"))
+        raw_bytes = self.rfile.read(length)
+        try:
+            result = separate_and_transcribe(raw_bytes, filename)
+            self._send_json(HTTPStatus.OK, result)
+        except Exception as err:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(err)})
+
+
+def run_self_test() -> int:
+    fb_wav = ROOT / "fixtures" / "v1" / "full_band_solo.wav"
+    sil_wav = ROOT / "fixtures" / "v1" / "silence.wav"
+    assert fb_wav.exists(), f"Missing {fb_wav}"
+    assert sil_wav.exists(), f"Missing {sil_wav}"
+
+    res_fb = separate_and_transcribe(fb_wav.read_bytes(), "full_band_solo.wav")
+    expected_solo = [64, 67, 69, 71, 69, 67, 64, 62]
+    lead_track = next((t for t in res_fb["tracks"] if t["role"] == "lead"), None)
+    matched = 0
+    if lead_track:
+        cur = 0
+        for ev in lead_track["events"]:
+            m = ev["midiPitches"][0]
+            if cur < len(expected_solo) and m == expected_solo[cur]:
+                cur += 1
+        matched = cur
+
+    res_sil = separate_and_transcribe(sil_wav.read_bytes(), "silence.wav")
+    summary = {
+        "device": ENGINE.device,
+        "full_band_bpm": res_fb["bpm"],
+        "full_band_tracks": [t["name"] for t in res_fb["tracks"]],
+        "full_band_stems": sorted(res_fb["stems"].keys()),
+        "solo_notes_matched": matched,
+        "solo_notes_expected": len(expected_solo),
+        "silence_tracks": len(res_sil["tracks"]),
+    }
+    print(json.dumps(summary, indent=2))
+    return 0 if (matched >= 5 and len(res_fb["tracks"]) >= 2 and len(res_sil["tracks"]) == 0) else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="FretForge Local AI 6-Stem Studio")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=4174)
+    parser.add_argument("--self-test", action="store_true", help="Verify Demucs+BasicPitch on fixtures and exit")
+    args = parser.parse_args()
+
+    if args.self_test:
+        return run_self_test()
+
+    ENGINE.ensure_loaded()
+    srv = ThreadingHTTPServer((args.host, args.port), AiStudioHandler)
+    print(f"FretForge AI 6-Stem Studio listening on http://{args.host}:{args.port} (device={ENGINE.device})", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

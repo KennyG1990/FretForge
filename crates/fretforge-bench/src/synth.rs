@@ -230,3 +230,56 @@ pub fn synth_clipped_overload(sample_rate: u32, len: usize) -> Vec<f32> {
     }
     raw
 }
+
+/// Generates a deterministic kick + snare + eighth-note hi-hat drum backing track.
+pub fn synth_drum_loop(sample_rate: u32, total_samples: usize, bpm: f32, seed: u64) -> Vec<f32> {
+    let mut out = vec![0.0_f32; total_samples];
+    let sr = sample_rate as f32;
+    let beat_samples = ((60.0 / bpm.max(40.0)) * sr).round() as usize;
+    let eighth_samples = (beat_samples / 2).max(1);
+    let mut rng = Rng::new(seed);
+
+    let mut beat_idx = 0_usize;
+    let mut pos = 0_usize;
+    while pos < total_samples {
+        // Kick on beats 0, 2 (mod 4)
+        if beat_idx.is_multiple_of(2) {
+            let k_len = ((0.16 * sr) as usize).min(total_samples - pos);
+            let mut phase = 0.0_f32;
+            for i in 0..k_len {
+                let t = i as f32 / sr;
+                let freq = 48.0 + 75.0 * (-t * 28.0).exp();
+                phase += 2.0 * PI * freq / sr;
+                out[pos + i] += 0.45 * phase.sin() * (-t * 14.0).exp();
+            }
+        } else {
+            // Snare on beats 1, 3
+            let s_len = ((0.14 * sr) as usize).min(total_samples - pos);
+            for i in 0..s_len {
+                let t = i as f32 / sr;
+                let body = (2.0 * PI * 185.0 * t).sin() * (-t * 24.0).exp();
+                let wire = rng.next_bipolar() * (-t * 18.0).exp();
+                out[pos + i] += 0.24 * body + 0.16 * wire;
+            }
+        }
+        pos += beat_samples;
+        beat_idx += 1;
+    }
+
+    // Closed hi-hat every eighth note
+    let mut e_pos = 0_usize;
+    while e_pos < total_samples {
+        let h_len = ((0.045 * sr) as usize).min(total_samples - e_pos);
+        let mut prev = 0.0_f32;
+        for i in 0..h_len {
+            let t = i as f32 / sr;
+            let w = rng.next_bipolar();
+            let hp = w - prev; // 1st-order high-pass
+            prev = w;
+            out[e_pos + i] += 0.08 * hp * (-t * 75.0).exp();
+        }
+        e_pos += eighth_samples;
+    }
+
+    out
+}

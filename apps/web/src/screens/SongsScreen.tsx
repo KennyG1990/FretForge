@@ -1,8 +1,18 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { TabHighway } from "../components/TabHighway";
 import { ORIGINAL_SONGS } from "../content/curriculum";
+import { decodeStemBlobsToBuffers } from "../importers/audioTranscriber";
 import { downloadTextFile, exportSongToMusicXml } from "../music/notation";
+import { loadAudioAsset } from "../storage/audioBlobStore";
 import type { Lesson, SongDefinition } from "../types/contracts";
+
+const STEM_LABELS: Record<string, string> = {
+  full: "Original Full Song",
+  guitar: "Isolated Guitar Stem",
+  backing_no_guitar: "Backing Track (Guitar Muted)",
+  bass: "Isolated Bass Stem",
+  vocals: "Isolated Vocals Stem",
+};
 
 interface SongsScreenProps {
   favoriteSongIds: string[];
@@ -63,6 +73,28 @@ export function SongsScreen({
   const [difficulty, setDifficulty] = useState<number>(0);
   const [onlyFavs, setOnlyFavs] = useState(false);
   const [freePlaySong, setFreePlaySong] = useState<SongDefinition | null>(null);
+  const [activeTrackId, setActiveTrackId] = useState<string | undefined>(undefined);
+  const [stemBuffers, setStemBuffers] = useState<Record<string, AudioBuffer>>({});
+  const [selectedStemKey, setSelectedStemKey] = useState<string>("full");
+
+  useEffect(() => {
+    let cancelled = false;
+    setStemBuffers({});
+    if (!freePlaySong?.audioAssetId) return;
+    void (async () => {
+      const blobs = await loadAudioAsset(freePlaySong.audioAssetId);
+      if (!blobs || cancelled) return;
+      const bufs = await decodeStemBlobsToBuffers(blobs);
+      if (cancelled) return;
+      setStemBuffers(bufs);
+      const preferred =
+        bufs.guitar ? "guitar" : bufs.full ? "full" : Object.keys(bufs)[0] ?? "full";
+      setSelectedStemKey(preferred);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [freePlaySong]);
 
   const allSongs = useMemo(() => [...customSongs, ...ORIGINAL_SONGS], [customSongs]);
 
@@ -80,13 +112,20 @@ export function SongsScreen({
     });
   }, [allSongs, query, difficulty, onlyFavs, favoriteSongIds]);
 
-  const handleExportSongXml = (song: SongDefinition) => {
-    const xml = exportSongToMusicXml(song);
+  const handleExportSongXml = (song: SongDefinition, eventsToExport = song.events) => {
+    const xml = exportSongToMusicXml({ ...song, events: eventsToExport });
     const safeName = song.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || song.id;
     downloadTextFile(`${safeName}.musicxml`, xml);
   };
 
   if (freePlaySong) {
+    const tracks = freePlaySong.tracks ?? [];
+    const activeTrack =
+      tracks.find((t) => t.id === (activeTrackId ?? freePlaySong.activeTrackId)) ?? tracks[0];
+    const activeEvents = activeTrack ? activeTrack.events : freePlaySong.events;
+    const activeBackingBuffer =
+      stemBuffers[selectedStemKey] ?? stemBuffers.full ?? Object.values(stemBuffers)[0] ?? null;
+
     return (
       <section style={{ display: "flex", flexDirection: "column", gap: 14 }} data-testid="songs-freeplay-view">
         <div className="ff-panel">
@@ -100,8 +139,51 @@ export function SongsScreen({
             </button>
           </div>
           <p className="ff-notice">
-            Ungraded play-along mode: Guide Sound plays every note/chord out loud (adjust Speed 0–100%, Volume 0–100%, or switch between Tab and Standard Musical Notation).
+            Ungraded play-along mode: Guide Sound plays every note/chord out loud (adjust Speed 0–100%, Volume 0–100%, switch tracks/stems, or view Standard Musical Notation).
           </p>
+          {tracks.length > 0 && (
+            <div className="ff-between" data-testid="songs-track-selector">
+              <div className="ff-row" role="tablist" aria-label="Song tracks">
+                <span className="ff-tag">TRACKS:</span>
+                {tracks.map((tr) => {
+                  const isAct = tr.id === activeTrack?.id;
+                  return (
+                    <button
+                      key={tr.id}
+                      type="button"
+                      className={isAct ? "active" : ""}
+                      onClick={() => {
+                        setActiveTrackId(tr.id);
+                        if (tr.stemKey && stemBuffers[tr.stemKey]) {
+                          setSelectedStemKey(tr.stemKey);
+                        }
+                      }}
+                      data-testid={`songs-track-btn-${tr.id}`}
+                    >
+                      {tr.name}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {Object.keys(stemBuffers).length > 1 && (
+                <label className="ff-row">
+                  <span>Play Audio Stem</span>
+                  <select
+                    value={selectedStemKey}
+                    onChange={(e) => setSelectedStemKey(e.target.value)}
+                    data-testid="songs-stem-audio-select"
+                  >
+                    {Object.keys(stemBuffers).map((k) => (
+                      <option key={k} value={k}>
+                        {STEM_LABELS[k] ?? k}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
           {freePlaySong.youtubeReferenceUrl && (
             <p className="ff-muted">
               Reference link:{" "}
@@ -112,16 +194,17 @@ export function SongsScreen({
           )}
         </div>
         <TabHighway
-          events={freePlaySong.events}
+          events={activeEvents}
           bpm={freePlaySong.bpm}
           countInBeats={4}
           assessmentsById={{}}
+          backingAudioBuffer={activeBackingBuffer}
           defaultGuideSound={true}
           defaultViewMode="both"
           volume={playbackVolume}
           a4Hz={a4Hz}
           onVolumeChange={onChangeVolume}
-          onExportMusicXml={() => handleExportSongXml(freePlaySong)}
+          onExportMusicXml={() => handleExportSongXml(freePlaySong, activeEvents)}
         />
       </section>
     );
@@ -197,7 +280,11 @@ export function SongsScreen({
                 </div>
                 <h3>{song.title}</h3>
                 <p className="ff-muted">{song.description}</p>
-                <small className="ff-muted">Chords: {song.chordNames.join(", ")}</small>
+                <small className="ff-muted">
+                  {song.tracks && song.tracks.length > 0
+                    ? `Tracks: ${song.tracks.map((t) => t.name).join(" · ")}`
+                    : `Chords: ${song.chordNames.join(", ") || "Single-note"}`}
+                </small>
                 <div className="ff-row" style={{ marginTop: "auto" }}>
                   <button
                     type="button"
@@ -208,7 +295,10 @@ export function SongsScreen({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setFreePlaySong(song)}
+                    onClick={() => {
+                      setActiveTrackId(song.activeTrackId);
+                      setFreePlaySong(song);
+                    }}
                     data-testid={`song-freeplay-${song.id}`}
                   >
                     Free Play (Audible)

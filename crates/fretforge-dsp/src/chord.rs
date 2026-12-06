@@ -158,31 +158,31 @@ impl ChordAnalyzer {
         self.last_reading
     }
 
-    /// Computes harmonic-suppressed 12-bin pitch-class chroma, peak SNR, and total chroma energy.
-    pub fn extract_chroma(
+    /// Computes Hann-windowed 8192-pt FFT magnitude bins over `[min_bin..=max_bin]`,
+    /// returning `(max_mag, mag_sum)` inside `self.mag`.
+    pub(crate) fn compute_spectrum_range(
         &mut self,
         clean_window: &[f32],
-        a4_hz: f32,
-    ) -> Result<([f32; 12], f32, f32), ChordReading> {
-        for i in 0..CHORD_WINDOW {
+        min_bin: usize,
+        max_bin: usize,
+    ) -> (f32, f32) {
+        let copy_len = clean_window.len().min(CHORD_WINDOW);
+        for i in 0..copy_len {
             self.re[i] = clean_window[i] * self.hann[i];
             self.im[i] = 0.0;
         }
-        for i in CHORD_WINDOW..FFT_SIZE {
+        for i in copy_len..FFT_SIZE {
             self.re[i] = 0.0;
             self.im[i] = 0.0;
         }
 
         self.fft_in_place();
 
-        let min_bin = ((74.0 * FFT_SIZE as f32) / self.sample_rate).floor().max(2.0) as usize;
-        let max_bin = ((1350.0 * FFT_SIZE as f32) / self.sample_rate)
-            .ceil()
-            .min((FFT_SIZE / 2 - 2) as f32) as usize;
-
+        let lo = min_bin.min(self.mag.len().saturating_sub(1));
+        let hi = max_bin.min(self.mag.len().saturating_sub(1));
         let mut max_mag = 0.0_f32;
         let mut mag_sum = 0.0_f32;
-        for k in min_bin..=max_bin {
+        for k in lo..=hi {
             let m = (self.re[k] * self.re[k] + self.im[k] * self.im[k]).sqrt();
             self.mag[k] = m;
             if m > max_mag {
@@ -190,6 +190,26 @@ impl ChordAnalyzer {
             }
             mag_sum += m;
         }
+        (max_mag, mag_sum)
+    }
+
+    pub(crate) fn spectrum_slice(&self, max_bin: usize) -> &[f32] {
+        let hi = (max_bin + 1).min(self.mag.len());
+        &self.mag[..hi]
+    }
+
+    /// Computes harmonic-suppressed 12-bin pitch-class chroma, peak SNR, and total chroma energy.
+    pub fn extract_chroma(
+        &mut self,
+        clean_window: &[f32],
+        a4_hz: f32,
+    ) -> Result<([f32; 12], f32, f32), ChordReading> {
+        let min_bin = ((74.0 * FFT_SIZE as f32) / self.sample_rate).floor().max(2.0) as usize;
+        let max_bin = ((1350.0 * FFT_SIZE as f32) / self.sample_rate)
+            .ceil()
+            .min((FFT_SIZE / 2 - 2) as f32) as usize;
+
+        let (max_mag, mag_sum) = self.compute_spectrum_range(clean_window, min_bin, max_bin);
 
         if max_mag < 1e-4 {
             return Err(ChordReading {

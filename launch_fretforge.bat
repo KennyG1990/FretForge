@@ -1,6 +1,14 @@
 @echo off
 setlocal
-cd /d "%~dp0apps\web"
+set "FF_ROOT=%~dp0"
+if exist "%FF_ROOT%.venv\Scripts\python.exe" (
+  netstat -ano | findstr ":4174 " >nul
+  if errorlevel 1 (
+    echo Starting FretForge Local AI 6-Stem Studio ^(htdemucs_6s + Basic Pitch^) on http://127.0.0.1:4174 ...
+    start "" /b "%FF_ROOT%.venv\Scripts\python.exe" "%FF_ROOT%scripts\ai_studio_server.py" --port 4174
+  )
+)
+cd /d "%FF_ROOT%apps\web"
 if not exist "node_modules\vite\bin\vite.js" (
   echo Installing FretForge web dependencies...
   call npm install --no-audit --no-fund

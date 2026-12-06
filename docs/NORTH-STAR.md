@@ -7,11 +7,13 @@
 2. **Honest Deterministic Feedback:** Scoring never uses LLMs or fake animations. Silence, noise, clipping, and app playback bleed never auto-pass (`playbackGateActive` lockout). Ambiguous detections surface explicitly as `Uncertain`; audio alone never falsely claims physical fingering (`fingeringUnverified: true`).
 3. **Interactive Practice Over Static Paper (`FF-15` & Standard Notation):** Static guitar tabs and sheet music are silent paper. FretForge converts user-owned audio files (`.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`, such as Suno creations), ASCII guitar tablature, MIDI (`.mid`), and MusicXML (`.xml` / `.musicxml`) into an editable, audible, **0–100% speed- & volume-controlled** 6-lane `TabHighway` and synchronized **Treble Clef (`8vb`) Standard Musical Notation** view—with one-click MusicXML export plus built-in lessons (`L07`–`L09`) and an interactive **Notation Trainer** for learning to read sheet music.
 
-## FF-15 Song / Tab Import Architecture & Honest Boundaries
-- **Full-Length Local Audio-to-Tab (Free Offline):** Decodes full user-owned audio via `AudioContext.decodeAudioData`, optionally applies Stereo Sides (`L - R`) to attenuate center-panned vocals/kick/bass in full-band mixes, and executes `ff_transcribe_run` in Rust WASM across the entire track (no paywall length limit):
+## FF-15 Multi-Track Song / Tab Import Architecture & Honest Boundaries
+- **Fast Offline Multi-Track Audio-to-Tab (WASM, Zero Install):** Decodes full user-owned audio via `AudioContext.decodeAudioData`, optionally applies Stereo Sides (`L - R`) to attenuate center-panned vocals/kick/bass in full-band mixes, and executes `ff_transcribe_run` in Rust WASM across the entire track to populate separate selectable `SongTrack[]` tracks:
   - Autocorrelation BPM estimator (`60–180 BPM`).
-  - Lead/riff YIN + onset path + Viterbi DP fretboard fingering optimizer.
-  - 8192-point FFT harmonic-suppressed chroma progression scorer across 24 major/minor chord templates with hysteresis & explicit `uncertain` tagging (`confidence < 0.72`).
+  - **Lead Guitar / Solo:** STFT Spectral HPSS harmonic masking + locally-whitened harmonic comb (`k = 2..=16` overtone suppression) + Viterbi DP fretboard placement.
+  - **Rhythm Chords:** Log-compressed 8192-point FFT harmonic-suppressed chroma progression scorer across 24 major/minor chord templates with explicit `uncertain` tagging (`confidence < 0.72`).
+  - **Bass Line:** Sub-58 MIDI whitened harmonic comb extractor.
+- **Local AI 6-Stem Studio (`127.0.0.1:4174`, 100% Local Free Neural Separation):** Companion sidecar (`scripts/ai_studio_server.py`, started automatically by `launch_fretforge.bat`) running Meta's `htdemucs_6s` + Spotify's `Basic Pitch` (`nmp.onnx`) locally to isolate real `guitar`, `backing_no_guitar`, `bass`, `vocals`, `drums`, and `full` stems plus separate MIDI/tab tracks, saved across sessions in browser IndexedDB (`audioBlobStore.ts`).
 - **Score Importers & Editor:** ASCII 6-line tab parser, pure-TS binary MIDI parser (Format 0/1 with track selection), MusicXML `DOMParser`, and interactive per-event editor (`string`, `fret`, `startBeat`, add/delete).
 - **Platform Boundaries (Why Spotify / YouTube ripping are NOT bundled):**
   - **Spotify** streams are encrypted with Widevine DRM; ripping violates DRM laws and Spotify Terms of Service.
