@@ -167,17 +167,17 @@ VALIDATE (re-run after final edit)
 - Unavailable: Live human upload/play-along on Ken's Suno `.mp3` track and `#23 [OPS-01]` GitHub Projects v2 CLI creation (local `gh` keyring expired).
 
 REVIEW
-- All planned `FF-15` audio-to-tab, score importer, audible `TabHighway`, `NORTH-STAR.md`, and E2E audits `done (evidenced)`; physical guitar, Suno `.mp3` human test, Android Oboe, and `FF-22` video audit tracked honestly as `partial`/`pending`; `#23 [OPS-01]` tracked as `blocked`. Zero `target/`, `node_modules/`, `dist/`, or credentials staged.
+- All planned `FF-15` audio-to-tab, score importer, audible `TabHighway`, `NORTH-STAR.md`, `main` push (`30b0f0d`, `21fdc22`, `8190860`), and E2E audits `done (evidenced)`; physical guitar, Suno `.mp3` human test, Android Oboe, and `FF-22` video audit tracked honestly as `partial`/`pending`; GitHub issue writes (`#1`–`#23`) and `#23 [OPS-01]` Projects v2 board blocked by missing MCP write token / expired local `gh` keyring token (compensated with dry-run-verified `scripts/sync_github_tracker.py`). Zero `target/`, `node_modules/`, `dist/`, or credentials staged.
 
 CLOSE
-- Status: PARTIAL (`FF-15` offline audio-to-tab, score importers, audible `TabHighway`, and desktop Chrome E2E **VERIFIED**; live Suno `.mp3` human test & physical guitar/Android gates remain Ken-gated).
-- Remaining risks/blockers: Heuristic `L-R` stereo sides + DSP chroma/YIN on dense full-band Suno mixes vs neural stems; `#23 [OPS-01]` keyring auth.
-- Suggested commit title: `feat(web): add offline React/WASM app, Course 1, FF-15 Song/Tab Import Studio, and Playwright E2E`
+- Status: PARTIAL (`FF-15` offline audio-to-tab, score importers, audible `TabHighway`, desktop Chrome E2E, and `origin/main` push @ `8190860` **VERIFIED**; live Suno `.mp3` human test & physical guitar/Android gates remain Ken-gated; GitHub issue writes & `#23 [OPS-01]` **BLOCKED** pending auth).
+- Remaining risks/blockers: Heuristic `L-R` stereo sides + DSP chroma/YIN on dense full-band Suno mixes vs neural stems; GitHub MCP write auth + `#23 [OPS-01]` `gh` keyring auth.
+- Suggested commit title: `docs(ops): record GitHub write-auth blocker and add idempotent issue sync script`
 
 AAR (Unit 3)
-- Triggers: (1) Initial `tsc` caught missing `@types/node` for `importers.test.ts`; (2) sandbox TLS proxy required `git -c http.sslBackend=openssl` for remote Git; (3) `github-mcp-server` lacked Projects v2 tools and local `gh` keyring token was invalid (`#23 [OPS-01]`).
-- Sustain: Reusing `crates/fretforge-dsp` harmonic-suppressed FFT chroma + YIN inside WASM gave full-length zero-paywall audio-to-tab with zero Python/CUDA setup pain (important since system PyTorch 2.5.1+cu121 does not support RTX 5070 `sm_120`).
-- Improve approach: Add `@types/node` upfront whenever Vitest tests read local fixture files via `node:fs`.
-- Improve tools: Re-verify `gh auth login` at session start whenever GitHub Projects v2 mutations are expected.
+- Triggers: (1) Initial `tsc` caught missing `@types/node` for `importers.test.ts`; (2) sandbox TLS proxy required `git -c http.sslBackend=openssl` for remote Git; (3) `github-mcp-server` returned `[REPRODUCED] Authentication Failed: Requires authentication` on `add_issue_comment` (reads only worked because repo is public) and lacked Projects v2 tools, while local `gh` keyring token was expired (`#23 [OPS-01]`).
+- Sustain: Reusing `crates/fretforge-dsp` harmonic-suppressed FFT chroma + YIN inside WASM gave full-length zero-paywall audio-to-tab with zero Python/CUDA setup pain (important since system PyTorch 2.5.1+cu121 does not support RTX 5070 `sm_120`); caught and corrected optimistic pre-sync wording in docs immediately after MCP write failed.
+- Improve approach: Never write post-execution sync claims into docs prior to running the remote API calls; add `@types/node` upfront whenever Vitest tests read local fixture files via `node:fs`.
+- Improve tools: Pre-flight write auth on `github-mcp-server` / `gh auth status` before scheduling remote issue updates, and fall back to a `--dry-run`-verified CLI sync script (`scripts/sync_github_tracker.py`) when blocked.
 - Highest-risk evidenced weakness: Pure-DSP `L-R` stereo sides + YIN/chroma separation on dense full-band commercial/Suno mixes can leave `?` uncertain events where drums/vocals overlap guitar frequencies -> Bounded experiment: Ken tests an actual Suno `.mp3` via `Import` (`Hybrid` / `Chords Only` + `Stereo Sides (L-R)`) and flags accuracy gaps for an optional M3 local neural stem helper once PyTorch adds RTX 5070 `sm_120` support.
 - Lessons banked: Recorded in `docs/WORK-LOG.md` & `BACKLOG.md`.
