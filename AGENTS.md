@@ -1,3 +1,7 @@
+<!-- universal-workflow:pointer:start -->
+**Agent entry point** · Load [WORKFLOW.md](WORKFLOW.md) and the project adapter before work. The approved universal procedure supersedes older embedded summaries. Preserve local safety and release controls.
+<!-- universal-workflow:pointer:end -->
+
 # Agent instructions
 
 GitHub-first, effective 2026-12-05. Read README, requirements, architecture, roadmap, validation, and existing issues/PRs before work. Do not treat external notes as authoritative. Preserve requirement IDs and link each change to its issue.

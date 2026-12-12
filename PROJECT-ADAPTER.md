@@ -1,7 +1,7 @@
 # FretForge Project Adapter (Universal AI Task Workflow)
 
 ## Authoritative Specifications & References
-- Engineering governance & workflow: [AGENTS.md](AGENTS.md), [g:\F-rescue-2026-09-26\DEV_ENV\UNIVERSAL_AI_TASK_WORKFLOW.md](file:///g:/F-rescue-2026-09-26/DEV_ENV/UNIVERSAL_AI_TASK_WORKFLOW.md)
+- Engineering governance and workflow — [WORKFLOW.md](WORKFLOW.md) and [AGENTS.md](AGENTS.md)
 - Product requirements & issue IDs (`FF-01`..`FF-22`): [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md), [docs/BACKLOG.json](docs/BACKLOG.json)
 - Architecture & data contracts: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Screen contracts, tokens & visual acceptance: [docs/UI-REFERENCE.md](docs/UI-REFERENCE.md)
