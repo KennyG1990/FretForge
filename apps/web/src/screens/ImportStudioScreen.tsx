@@ -4,8 +4,10 @@ import { downloadTextFile, exportSongToMusicXml } from "../music/notation";
 import { parseAsciiTab } from "../importers/asciiTabParser";
 import {
   checkAiStudioHealth,
+  inferAudioInputTypeFromFilename,
   transcribeAudioFileMultiTrackWasm,
   transcribeAudioFileWithAiStudio,
+  type AudioInputType,
   type ChannelMixMode,
   type SplitterChoice,
   type TranscribeModeSetting,
@@ -39,7 +41,7 @@ E|--0-------------|`;
 const STEM_LABELS: Record<string, string> = {
   full: "Original Full Song",
   lead_solo: "Isolated Lead Solo (Center-Extracted)",
-  guitar: "Isolated Guitar Stem",
+  guitar: "Isolated Guitar Stem (Full)",
   guitar_plus_other: "Guitar + Lead Residual (Guitar + Other)",
   backing_no_guitar: "Backing Track (Guitar Muted)",
   piano: "Isolated Piano / Keys Stem",
@@ -56,7 +58,7 @@ interface ImportStudioScreenProps {
 }
 
 type ImportSubTab = "audio" | "ascii" | "score" | "links";
-type AudioEngineChoice = "wasm" | "ai";
+type AudioEngineChoice = "wasm" | "ai" | "hybrid";
 
 export function ImportStudioScreen({
   a4Hz,
@@ -80,6 +82,7 @@ export function ImportStudioScreen({
   const [clipStartRaw, setClipStartRaw] = useState<string>("");
   const [clipEndRaw, setClipEndRaw] = useState<string>("");
   const [engineChoice, setEngineChoice] = useState<AudioEngineChoice>("wasm");
+  const [inputType, setInputType] = useState<AudioInputType>("full_mix");
   const [splitterChoice, setSplitterChoice] = useState<SplitterChoice>("auto");
   const [passes, setPasses] = useState<number>(1);
   const [aiHealthNote, setAiHealthNote] = useState<string | null>(null);
@@ -105,10 +108,12 @@ export function ImportStudioScreen({
     setAiHealthNote("Checking local AI 6-Stem Studio on 127.0.0.1:4174...");
     const res = await checkAiStudioHealth();
     if (res.ok) {
-      setEngineChoice("ai");
+      setEngineChoice(res.inputTypes?.includes("hybrid") ? "hybrid" : "ai");
       setPasses((p) => (p === 1 ? 2 : p));
       setAiHealthNote(
-        `AI 6-Stem Studio Ready (${res.engine ?? "BS-RoFormer-SW + YourMT3+"}). Ready to isolate & transcribe!`
+        res.inputTypes?.includes("hybrid")
+        ? "Hybrid ready. Use a full mix for solos and chords, or an isolated guitar file for Direct."
+        : `AI 6-Stem Studio Ready (${res.engine ?? "BS-RoFormer-SW + YourMT3+"}). Ready to isolate & transcribe!`
       );
     } else {
       setAiHealthNote(
@@ -131,22 +136,29 @@ export function ImportStudioScreen({
       clipStartSec: clipCheck.startSec,
       clipEndSec: clipCheck.endSec,
       splitter: splitterChoice,
+      hybrid: engineChoice === "hybrid",
+      a4Hz,
+      inputType,
     };
     setBusy(true);
     setErrorMessage(null);
     setRawMidiUrl(null);
     setStatusMessage(
-      engineChoice === "ai"
-        ? `Running ${passes} accuracy pass(es): ${splitterChoice === "demucs" ? "Demucs" : "RoFormer / Demucs"} 6-stem isolation + YourMT3+ transcription — please wait...`
+      engineChoice !== "wasm"
+        ? inputType === "guitar_stem"
+          ? "Transcribing isolated guitar stem (Mid/Side center-solo pYIN + Basic Pitch) — please wait..."
+          : engineChoice === "hybrid"
+          ? "Isolating guitar and combining lead pitches, pick timing and full-mix chords locally…"
+          : `Running ${passes} accuracy pass(es): ${splitterChoice === "demucs" ? "Demucs" : "RoFormer / Demucs"} 6-stem isolation + YourMT3+ transcription — please wait...`
         : `Running ${passes} pass(es): extracting Lead Solo, Rhythm Chords & Bass offline in Rust WASM...`
     );
     try {
       const res =
-        engineChoice === "ai"
+        engineChoice !== "wasm"
           ? await transcribeAudioFileWithAiStudio(audioFile, passes, trimOpts)
           : await transcribeAudioFileMultiTrackWasm(
               audioFile,
-              channelMix,
+              inputType === "guitar_stem" ? "mono" : channelMix,
               transcribeMode,
               a4Hz,
               passes,
@@ -178,7 +190,7 @@ export function ImportStudioScreen({
         const usedPasses = res.passes ?? passes;
         const recovered = res.recoveredGapNotes ?? 0;
         const keyNote = res.detectedKey ? ` · Key: ${res.detectedKey}` : "";
-        const covNote = res.coveragePct !== undefined ? ` · Coverage: ${res.coveragePct}%` : "";
+        const covNote = res.coveragePct !== undefined ? ` · Guitar audio coverage ${res.coveragePct}%` : "";
         setStatusMessage(
           `Transcribed full ${res.durationSec.toFixed(1)}s track at ~${res.song.bpm} BPM${keyNote} (${res.engineLabel ?? engineChoice} · Passes: ${usedPasses}${recovered > 0 ? ` · Recovered gap notes: +${recovered}` : ""}${covNote}): ${res.song.events.length} events (${res.uncertainCount} uncertain marked with ?). Tracks: ${trackSummary}.`
         );
@@ -359,14 +371,18 @@ export function ImportStudioScreen({
     }
   };
 
-  const handleExportMidi = () => {
+  const handleExportMidi = (soloOnly = false) => {
     if (!draftSong || draftSong.events.length === 0) return;
     try {
-      const bytes = exportSongToMidiBytes(draftSong);
+      const solos = draftSong.tracks?.find((t) => t.role === "solo_only");
+      if (soloOnly && !solos) throw new Error("No solo track available.");
+      const bytes = exportSongToMidiBytes(
+        soloOnly && solos ? { ...draftSong, events: solos.events, tracks: [solos] } : draftSong
+      );
       const slug =
         draftSong.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") ||
         "fretforge-export";
-      downloadMidiFile(`${slug}.mid`, bytes);
+      downloadMidiFile(`${slug}${soloOnly ? "-solos" : ""}.mid`, bytes);
       setStatusMessage(`Exported "${draftSong.title}" to Standard MIDI (.mid).`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to export MIDI.");
@@ -485,8 +501,14 @@ export function ImportStudioScreen({
                   setClipStartRaw("");
                   setClipEndRaw("");
                   setErrorMessage(null);
-                  setStatusMessage(f ? `Ready to separate and transcribe "${f.name}".` : null);
                   if (f) {
+                    const inferredInput = inferAudioInputTypeFromFilename(f.name);
+                    setInputType(inferredInput);
+                    setStatusMessage(
+                      inferredInput === "guitar_stem"
+                        ? `Ready to transcribe isolated guitar stem "${f.name}" (auto-selected Direct Guitar Stem mode).`
+                        : `Ready to separate and transcribe "${f.name}".`
+                    );
                     const objUrl = URL.createObjectURL(f);
                     const aud = new Audio();
                     aud.onloadedmetadata = () => {
@@ -515,14 +537,28 @@ export function ImportStudioScreen({
                 onChange={(e) => {
                   const next = e.target.value as AudioEngineChoice;
                   setEngineChoice(next);
-                  if (next === "ai" && passes === 1) {
+                  if (next !== "wasm" && passes === 1) {
                     setPasses(2);
                   }
                 }}
                 data-testid="import-engine-select"
               >
                 <option value="wasm">Fast Multi-Track WASM (Instant Offline · Lead Solo + Chords + Bass)</option>
+                <option value="hybrid">Hybrid Solos + Chords</option>
                 <option value="ai">Local AI 6-Stem Studio (BS-RoFormer-SW / Demucs + YourMT3+ GPU)</option>
+              </select>
+            </div>
+
+            <div className="ff-tile">
+              <label htmlFor="audio-input-type-select">Audio Input Type</label>
+              <select
+                id="audio-input-type-select"
+                value={inputType}
+                onChange={(e) => setInputType(e.target.value as AudioInputType)}
+                data-testid="import-input-type-select"
+              >
+                <option value="full_mix">Full Song Mix (Auto 6-Stem Split)</option>
+                <option value="guitar_stem">Already-Isolated Guitar Stem (Suno / DAW · Fast Direct)</option>
               </select>
             </div>
 
@@ -568,7 +604,7 @@ export function ImportStudioScreen({
               </select>
             </div>
 
-            {engineChoice === "ai" && (
+            {engineChoice !== "wasm" && inputType === "full_mix" && (
               <div className="ff-tile">
                 <label htmlFor="audio-splitter-select">Stem Splitter Model</label>
                 <select
@@ -617,7 +653,7 @@ export function ImportStudioScreen({
           </div>
 
           <p className="ff-muted">
-            Tip: For dense full-band Suno tracks (drums + vocals + guitar solo), select <strong>Local AI 6-Stem Studio</strong> to isolate the actual guitar audio stem first, or use <strong>Fast Multi-Track WASM</strong> and switch between the extracted <strong>Lead Guitar / Solo</strong> and <strong>Rhythm Chords</strong> tabs below.
+            Tip: For dense full-band Suno mixes (drums + vocals + guitar solo), select <strong>Local AI 6-Stem Studio</strong> + <strong>Full Song Mix</strong>. If you already exported a pure guitar stem from Suno / your DAW, choose <strong>Already-Isolated Guitar Stem</strong> to skip stem splitting and run fast direct Mid/Side solo pYIN + Basic Pitch transcription (~15s).
           </p>
 
           <div className="ff-row">
@@ -629,11 +665,17 @@ export function ImportStudioScreen({
               data-testid="import-audio-run-btn"
             >
               {busy
-                ? engineChoice === "ai"
-                  ? "Separating 6 Stems Locally..."
+                ? engineChoice !== "wasm"
+                  ? inputType === "guitar_stem"
+                    ? "Transcribing Guitar Stem (Direct)..."
+                    : "Separating 6 Stems Locally..."
                   : "Transcribing Multi-Track..."
-                : engineChoice === "ai"
-                ? "Separate Stems & Transcribe (Local AI)"
+                : engineChoice !== "wasm"
+                ? inputType === "guitar_stem"
+                  ? "Transcribe Isolated Guitar Stem (Direct AI)"
+                  : engineChoice === "hybrid"
+                  ? "Transcribe Guitar Solos + Chords (Hybrid)"
+                  : "Separate Stems & Transcribe (Local AI)"
                 : "Transcribe Multi-Track (Free Offline)"}
             </button>
           </div>
@@ -793,11 +835,20 @@ export function ImportStudioScreen({
                 <button
                   type="button"
                   disabled={draftSong.events.length === 0}
-                  onClick={handleExportMidi}
+                  onClick={() => handleExportMidi()}
                   data-testid="import-export-midi-btn"
                 >
                   Export MIDI (.mid)
                 </button>
+                {draftSong.tracks?.some((t) => t.role === "solo_only" && t.events.length) && (
+                  <button
+                    type="button"
+                    onClick={() => handleExportMidi(true)}
+                    data-testid="import-export-solos-btn"
+                  >
+                    Export Solos Only (.mid)
+                  </button>
+                )}
                 {rawMidiUrl && (
                   <a
                     href={rawMidiUrl}
@@ -888,7 +939,7 @@ export function ImportStudioScreen({
             a4Hz={a4Hz}
             onVolumeChange={onChangeVolume}
             onExportMusicXml={handleExportMusicXml}
-            onExportMidi={handleExportMidi}
+            onExportMidi={() => handleExportMidi()}
             onSaveSegment={handleSaveDraftSegment}
             onDeleteSegment={handleDeleteDraftSegment}
           />

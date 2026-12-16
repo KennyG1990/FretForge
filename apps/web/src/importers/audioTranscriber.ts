@@ -12,11 +12,26 @@ import { CHORD_CATALOG_24 } from "./fingeringOptimizer";
 export type TranscribeModeSetting = "hybrid" | "notes" | "chords" | "bass";
 export type ChannelMixMode = "mono" | "sides";
 export type SplitterChoice = "auto" | "roformer" | "demucs";
+export type AudioInputType = "full_mix" | "guitar_stem";
 
 export interface ClipTrimOptions {
   clipStartSec?: number;
   clipEndSec?: number;
   splitter?: SplitterChoice;
+  inputType?: AudioInputType;
+  hybrid?: boolean;
+  a4Hz?: number;
+}
+
+export function inferAudioInputTypeFromFilename(filename: string): AudioInputType {
+  if (/(?:no[-_\s]?guitar|guitar[-_\s]?muted)/i.test(filename)) {
+    return "full_mix";
+  }
+  return /(?:^|[^a-z0-9])(?:guitar(?:[-_\s]?stem)?|stem[-_\s]?guitar|gtr)(?:$|[^a-z0-9])/i.test(
+    filename
+  )
+    ? "guitar_stem"
+    : "full_mix";
 }
 
 export const AI_STUDIO_BASE_URL = "http://127.0.0.1:4174";
@@ -464,6 +479,7 @@ export async function checkAiStudioHealth(): Promise<{
   device?: string;
   splitter?: string;
   splitters?: string[];
+  inputTypes?: string[];
   roformerReady?: boolean;
 }> {
   const ctrl = new AbortController();
@@ -477,6 +493,7 @@ export async function checkAiStudioHealth(): Promise<{
       device?: string;
       splitter?: string;
       splitters?: string[];
+      inputTypes?: string[];
       roformerReady?: boolean;
     };
   } catch {
@@ -494,6 +511,7 @@ interface AiServerResponse {
   durationSec: number;
   elapsedSec?: number;
   passes?: number;
+  inputType?: AudioInputType | "hybrid";
   splitter?: string;
   recoveredGapNotes?: number;
   guitarCoveragePct?: number;
@@ -503,6 +521,19 @@ interface AiServerResponse {
   stems: Record<string, string>;
   tracks: SongTrack[];
   error?: string;
+}
+
+// Both passes use clip-relative seconds. Keep one beat clock in the saved song.
+export function alignChordEvents(events: ExpectedEvent[], sourceBpm: number, songBpm: number): ExpectedEvent[] {
+  if (!(sourceBpm > 0 && songBpm > 0 && Number.isFinite(songBpm / sourceBpm))) {
+    throw new Error("Invalid chord or song tempo.");
+  }
+  const scale = songBpm / sourceBpm;
+  return events.map((event) => ({
+    ...event,
+    startBeat: event.startBeat * scale,
+    durationBeats: event.durationBeats * scale,
+  }));
 }
 
 export async function transcribeAudioFileWithAiStudio(
@@ -526,6 +557,12 @@ export async function transcribeAudioFileWithAiStudio(
   if (options?.splitter) {
     headers["X-Splitter"] = options.splitter;
   }
+  const hybrid = options?.hybrid && options.inputType !== "guitar_stem";
+  if (hybrid) {
+    headers["X-Input-Type"] = "hybrid";
+  } else if (options?.inputType) {
+    headers["X-Input-Type"] = options.inputType;
+  }
 
   const res = await fetch(`${AI_STUDIO_BASE_URL}/api/separate-and-transcribe`, {
     method: "POST",
@@ -545,8 +582,42 @@ export async function transcribeAudioFileWithAiStudio(
   }
 
   const data = (await res.json()) as AiServerResponse;
+  if (hybrid && data.inputType !== "hybrid") {
+    throw new Error("This server cannot run Hybrid. Restart FretForge with the updated local AI Studio.");
+  }
+  let mixBuffer: AudioBuffer | undefined;
+  let mixBlob: Blob | undefined;
+  if (hybrid) {
+    try {
+      const ctx = sharedAudioEngine.getAudioContext();
+      const decoded = await ctx.decodeAudioData(raw.slice(0));
+      const trim = options.clipStartSec !== undefined || options.clipEndSec !== undefined;
+      mixBuffer = trim ? sliceAudioBuffer(ctx, decoded, options.clipStartSec, options.clipEndSec) : decoded;
+      mixBlob = trim ? audioBufferToWavBlob(mixBuffer) : file;
+      if (data.tracks.length) {
+        const result = await transcribeMonoSamplesWithWasm(
+          await ensureWasmBytes(), mixBufferToChannelMode(mixBuffer, "mono"),
+          mixBuffer.sampleRate, options.a4Hz ?? 440, "chords", file.name
+        );
+        if (result.song.events.length) {
+          const events = alignChordEvents(result.song.events, result.song.bpm, data.bpm);
+          data.tracks = data.tracks.filter((t) => t.role !== "chords");
+          data.tracks.push({
+            id: "chords", name: `Rhythm Chords (WASM · ${events.length})`, role: "chords", events,
+            uncertainCount: result.uncertainCount, stemKey: "full",
+          });
+          data.engine += " + WASM chords";
+        }
+      }
+    } catch {
+      // FFmpeg may decode a format the browser cannot. The sidecar already
+      // returned a clip-relative full WAV and its own independent chords.
+      data.engine += " · browser pass unavailable, using local server chords";
+    }
+  }
   const stemBlobs: Record<string, Blob> = {};
   for (const [key, relUrl] of Object.entries(data.stems ?? {})) {
+    if (key === "full" && mixBlob) continue;
     try {
       const sRes = await fetch(`${AI_STUDIO_BASE_URL}${relUrl}`);
       if (sRes.ok) {
@@ -558,7 +629,14 @@ export async function transcribeAudioFileWithAiStudio(
   }
 
   const stemBuffers = await decodeStemBlobsToBuffers(stemBlobs);
+  if (mixBuffer && mixBlob) {
+    stemBuffers.full = mixBuffer;
+    stemBlobs.full = mixBlob;
+  }
   const fullBuf = stemBuffers.full ?? stemBuffers.guitar ?? Object.values(stemBuffers)[0];
+  if (hybrid && data.tracks.length && !stemBuffers.full) {
+    throw new Error("The full-mix audio could not be restored. Check the local server and retry.");
+  }
   if (!fullBuf) {
     const decodedFallback = await sharedAudioEngine.getAudioContext().decodeAudioData(raw.slice(0));
     stemBuffers.full = decodedFallback;
@@ -567,6 +645,7 @@ export async function transcribeAudioFileWithAiStudio(
 
   const tracks = data.tracks ?? [];
   const active =
+    (hybrid ? tracks.find((t) => t.role === "solo_only") : undefined) ??
     tracks.find((t) => t.role === "lead") ??
     tracks.find((t) => t.role === "poly_guitar") ??
     tracks[0];
@@ -588,14 +667,20 @@ export async function transcribeAudioFileWithAiStudio(
     audioBuffer: stemBuffers.lead_solo ?? stemBuffers.guitar ?? stemBuffers.full ?? Object.values(stemBuffers)[0],
     stemBuffers,
     stemBlobs,
-    rawMidiUrl: data.midiUrl ? `${AI_STUDIO_BASE_URL}${data.midiUrl}` : undefined,
+    rawMidiUrl: !hybrid && data.midiUrl ? `${AI_STUDIO_BASE_URL}${data.midiUrl}` : undefined,
     song: {
       id: `imported-ai-${Date.now()}`,
       title: data.title || file.name.replace(/\.[^.]+$/, ""),
-      artist: `Local AI 6-Stem Studio (${data.engine})`,
+      artist: hybrid ? "Hybrid Guitar Studio" :
+        data.inputType === "guitar_stem"
+          ? `Direct Guitar Stem (${data.engine})`
+          : `Local AI 6-Stem Studio (${data.engine})`,
       difficulty: 2,
       bpm: data.bpm || 90,
-      styleTag: `AI 6-Stem · ${tracks.length} track(s)`,
+      styleTag: hybrid ? "Hybrid · Guitar + rhythm" :
+        data.inputType === "guitar_stem"
+          ? `Direct Guitar Stem · ${tracks.length} track(s)`
+          : `AI 6-Stem · ${tracks.length} track(s)`,
       description: `Separated locally with ${data.engine} (${tracks.map((t) => t.name).join(" · ")}).`,
       chordNames,
       events: active?.events ?? [],
