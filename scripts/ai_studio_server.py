@@ -49,15 +49,18 @@ os.environ.setdefault("TORCH_HOME", str(TORCH_HOME_DIR))
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("WANDB_MODE", "disabled")
 
+import librosa  # noqa: E402
 import numpy as np  # noqa: E402
 import onnxruntime as ort  # noqa: E402
 import soundfile as sf  # noqa: E402
 import torch  # noqa: E402
 from scipy import signal  # noqa: E402
+from scipy.ndimage import maximum_filter1d  # noqa: E402
 from demucs.apply import apply_model  # noqa: E402
 from demucs.pretrained import get_model  # noqa: E402
 
 STANDARD_OPEN_MIDI = [40, 45, 50, 55, 59, 64]
+VALID_INPUT_TYPES = ("full_mix", "guitar_stem", "hybrid")
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
 BP_SR = 22050
@@ -83,16 +86,16 @@ def fold_to_range(midi: int, lo: int = 40, hi: int = 84) -> int:
     return m
 
 
-def optimize_fingering(midis: list[int]) -> list[tuple[int, int]]:
+def optimize_fingering(midis: list[int], *, extended: bool = False) -> list[tuple[int, int]]:
     if not midis:
         return []
     cands: list[list[tuple[int, int]]] = []
     for raw in midis:
-        m = fold_to_range(raw, 40, 84)
+        m = fold_to_range(raw, 40, 88 if extended else 84)
         opts = []
         for s_idx, open_m in enumerate(STANDARD_OPEN_MIDI):
             fret = m - open_m
-            if 0 <= fret <= 22:
+            if 0 <= fret <= (24 if extended else 22):
                 opts.append((s_idx, fret))
         if not opts:
             opts.append((5, 0))
@@ -600,9 +603,10 @@ def build_viterbi_lead_events(
     prefix: str,
     *,
     prune_overtones: bool = True,
+    merge_vibrato: bool = True,
 ) -> list[dict[str, Any]]:
     """Prunes distortion harmonics (Basic Pitch only), runs cross-program Viterbi continuity + outlier guard, and quantizes to 1/8-beat grid."""
-    merged = merge_vibrato_retriggers(raw_notes)
+    merged = merge_vibrato_retriggers(raw_notes) if merge_vibrato else list(raw_notes)
     if scale_pcs:
         # Prune brief, lower-confidence out-of-key distortion/cymbal glitches while keeping bends and strong notes
         merged = [
@@ -1553,6 +1557,259 @@ def detect_solo_sections(
     return out
 
 
+def detect_stereo_side_presence(stereo: np.ndarray, sr: int) -> bool:
+    """Returns True when a stereo guitar stem contains substantial wide L-R rhythm content >320 Hz."""
+    if stereo.shape[0] < 2 or stereo.shape[1] == 0:
+        return False
+    side = 0.5 * (stereo[0] - stereo[1])
+    if len(side) > 64:
+        sos_hi = signal.butter(4, 320.0, btype="highpass", fs=sr, output="sos")
+        s_hi_sig = signal.sosfiltfilt(sos_hi, side)
+    else:
+        s_hi_sig = side
+    total_sec = len(s_hi_sig) // max(1, sr)
+    if total_sec < 1:
+        s_hi = np.array([float(np.sqrt(np.mean(s_hi_sig * s_hi_sig)))], dtype=np.float32)
+    else:
+        trimmed = s_hi_sig[: total_sec * sr].reshape(total_sec, sr)
+        s_hi = np.sqrt(np.mean(trimmed * trimmed, axis=1)).astype(np.float32)
+    return bool(float(np.percentile(s_hi, 75)) > 0.004)
+
+
+def detect_solo_sections_guitar_stem(
+    stereo: np.ndarray,
+    sr: int,
+    bpm: float,
+    lead_events: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """
+    Detects instrumental lead solo windows inside an already-isolated guitar stem (vocals == 0)
+    using >320 Hz Mid/Side center prominence when stereo rhythm sides exist, or >320 Hz RMS for mono.
+    """
+    n_samples = stereo.shape[1]
+    dur = n_samples / float(sr)
+    total_sec = int(math.floor(dur))
+    if total_sec < 4 or not lead_events:
+        return []
+
+    m_sig = 0.5 * (stereo[0] + stereo[1]) if stereo.shape[0] >= 2 else stereo[0]
+    s_sig = 0.5 * (stereo[0] - stereo[1]) if stereo.shape[0] >= 2 else np.zeros_like(m_sig)
+    if n_samples > 64:
+        sos_hi = signal.butter(4, 320.0, btype="highpass", fs=sr, output="sos")
+        m_hi_sig = signal.sosfiltfilt(sos_hi, m_sig)
+        s_hi_sig = signal.sosfiltfilt(sos_hi, s_sig)
+    else:
+        m_hi_sig = m_sig
+        s_hi_sig = s_sig
+
+    m_bins = m_hi_sig[: total_sec * sr].reshape(total_sec, sr)
+    s_bins = s_hi_sig[: total_sec * sr].reshape(total_sec, sr)
+    m_hi = np.sqrt(np.mean(m_bins * m_bins, axis=1)).astype(np.float32)
+    s_hi = np.sqrt(np.mean(s_bins * s_bins, axis=1)).astype(np.float32)
+
+    has_side = float(np.percentile(s_hi, 75)) > 0.004
+    raw_runs: list[tuple[int, int]] = []
+    in_run = False
+    run_start = 0
+
+    if has_side:
+        ms_ratio = m_hi / (s_hi + 1e-6)
+        excess = np.maximum(0.0, m_hi - 1.15 * s_hi)
+        m_thresh = min(0.034, max(0.024, float(np.percentile(m_hi, 75)) * 0.90))
+        ex_thresh = min(0.018, max(0.009, float(np.percentile(excess, 85)) * 0.60))
+        for sec in range(total_sec):
+            active = bool(m_hi[sec] >= m_thresh and ms_ratio[sec] >= 1.38 and excess[sec] >= ex_thresh)
+            if active and not in_run:
+                in_run = True
+                run_start = sec
+            elif not active and in_run:
+                in_run = False
+                raw_runs.append((run_start, sec))
+    else:
+        m_thresh = min(0.032, max(0.014, float(np.percentile(m_hi, 75)) * 0.72))
+        for sec in range(total_sec):
+            active = bool(m_hi[sec] >= m_thresh)
+            if active and not in_run:
+                in_run = True
+                run_start = sec
+            elif not active and in_run:
+                in_run = False
+                raw_runs.append((run_start, sec))
+
+    if in_run:
+        raw_runs.append((run_start, total_sec))
+
+    merged: list[tuple[int, int]] = []
+    for a, b in raw_runs:
+        if merged and a - merged[-1][1] <= 3:
+            merged[-1] = (merged[-1][0], b)
+        else:
+            merged.append((a, b))
+
+    beat_per_sec = max(40.0, float(bpm)) / 60.0
+    out: list[dict[str, Any]] = []
+    idx = 0
+    for ra, rb in merged:
+        if (rb - ra) < 4:
+            continue
+        pa = max(0.0, float(ra) - 0.5)
+        pb = min(dur, float(rb) + 0.5)
+        sb = round((pa * beat_per_sec) * 4.0) / 4.0
+        eb = round((pb * beat_per_sec) * 4.0) / 4.0
+        n_cnt = sum(1 for ev in lead_events if (sb - 0.25) <= float(ev["startBeat"]) <= (eb + 0.25))
+        if n_cnt < 4:
+            continue
+        idx += 1
+        out.append(
+            {
+                "id": f"solo-{idx}",
+                "label": f"Solo {idx} ({format_mmss(pa)}–{format_mmss(pb)})",
+                "startSec": round(pa, 2),
+                "endSec": round(pb, 2),
+                "startBeat": float(sb),
+                "endBeat": float(eb),
+                "noteCount": n_cnt,
+            }
+        )
+    return out
+
+
+def extract_pyin_lead_notes(
+    audio_mono: np.ndarray,
+    sr_in: int,
+    scale_pcs: set[int],
+    *,
+    has_side: bool,
+    rms_gate: float = 0.010,
+    vp_gate: float = 0.07,
+    min_dur: float = 0.055,
+) -> list[dict[str, Any]]:
+    """
+    Runs probabilistic YIN (pYIN) F0 tracking with hysteresis stabilization, onset-aware note splitting,
+    and bend-ramp cleanup over center-extracted or isolated guitar audio.
+    """
+    sr22 = 22050
+    y = librosa.resample(audio_mono.astype(np.float32), orig_sr=sr_in, target_sr=sr22)
+    if len(y) < 2048:
+        return []
+
+    hop = 384
+    dt = hop / float(sr22)
+    fmin = 130.0 if has_side else 82.4
+    fmax = 1650.0
+
+    f0, vflag, vprob = librosa.pyin(
+        y,
+        fmin=fmin,
+        fmax=fmax,
+        sr=sr22,
+        frame_length=2048,
+        hop_length=hop,
+        resolution=0.25,
+        fill_na=np.nan,
+    )
+    rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=hop)[0]
+    oenv = librosa.onset.onset_strength(y=y, sr=sr22, hop_length=hop)
+    win_frames = min(len(oenv), max(15, int(12.0 / dt)))
+    local_peak = np.maximum(0.35, maximum_filter1d(oenv, size=win_frames, mode="nearest"))
+    oenv_norm = oenv / local_peak
+    onsets = set(
+        librosa.onset.onset_detect(
+            onset_envelope=oenv_norm,
+            sr=sr22,
+            hop_length=hop,
+            backtrack=False,
+            normalize=False,
+            delta=0.14,
+            wait=3,
+        ).tolist()
+    )
+    times = librosa.frames_to_time(np.arange(len(f0)), sr=sr22, hop_length=hop)
+
+    valid = np.isfinite(f0) & (rms >= rms_gate) & (vflag | (vprob >= vp_gate))
+    midi_cont = np.full(len(f0), np.nan, dtype=np.float32)
+    midi_cont[valid] = 69.0 + 12.0 * np.log2(f0[valid] / 440.0)
+
+    # Bridge isolated 1-frame dropouts inside a sustained/vibrato note
+    for i in range(1, len(midi_cont) - 1):
+        if np.isnan(midi_cont[i]) and np.isfinite(midi_cont[i - 1]) and np.isfinite(midi_cont[i + 1]):
+            if abs(midi_cont[i - 1] - midi_cont[i + 1]) <= 1.2 and rms[i] >= rms_gate * 0.85:
+                midi_cont[i] = 0.5 * (midi_cont[i - 1] + midi_cont[i + 1])
+
+    # 3-frame local median smoothing + 0.62-semitone hysteresis quantization
+    quant = np.full(len(f0), -1, dtype=np.int32)
+    prev_q = -1
+    for i in range(len(midi_cont)):
+        mc = midi_cont[i]
+        if not np.isfinite(mc):
+            prev_q = -1
+            continue
+        win = [midi_cont[j] for j in range(max(0, i - 1), min(len(midi_cont), i + 2)) if np.isfinite(midi_cont[j])]
+        mval = float(np.median(win))
+        if prev_q >= 0 and abs(mval - prev_q) < 0.62 and (i not in onsets):
+            q = prev_q
+        else:
+            q = int(round(mval))
+        quant[i] = q
+        prev_q = q
+
+    raw_notes: list[dict[str, Any]] = []
+    cur_p = -1
+    cur_i = 0
+    for i in range(len(quant) + 1):
+        p = int(quant[i]) if i < len(quant) else -1
+        split = (i == len(quant)) or (p != cur_p) or (i in onsets and cur_p != -1 and (i - cur_i) * dt >= 0.085)
+        if split:
+            if cur_p != -1:
+                s_t = float(times[cur_i])
+                e_t = float(times[i - 1] + dt)
+                dur_t = e_t - s_t
+                if dur_t >= min_dur and 40 <= cur_p <= 88:
+                    seg_m = [midi_cont[j] for j in range(cur_i, i) if np.isfinite(midi_cont[j])]
+                    final_p = int(round(float(np.median(seg_m)))) if seg_m else cur_p
+                    if 40 <= final_p <= 88:
+                        vp_m = float(np.mean(vprob[cur_i:i]))
+                        rm_m = float(np.mean(rms[cur_i:i]))
+                        conf = float(min(0.98, max(0.35, 0.40 + 0.45 * vp_m + min(0.15, rm_m * 2.0))))
+                        raw_notes.append(
+                            {
+                                "start_sec": s_t,
+                                "dur_sec": max(0.05, dur_t),
+                                "midi": final_p,
+                                "confidence": conf,
+                            }
+                        )
+            cur_p = p
+            cur_i = i
+
+    # Remove short <0.12s out-of-key bend-ramp blips adjacent to an in-key target note
+    if scale_pcs and raw_notes:
+        cleaned: list[dict[str, Any]] = []
+        for idx, n in enumerate(raw_notes):
+            dur_n = float(n["dur_sec"])
+            end_n = float(n["start_sec"]) + dur_n
+            in_k = (int(n["midi"]) % 12) in scale_pcs
+            if (not in_k) and dur_n < 0.12:
+                nxt = raw_notes[idx + 1] if idx + 1 < len(raw_notes) else None
+                prv = cleaned[-1] if cleaned else None
+                if (
+                    nxt is not None
+                    and (int(nxt["midi"]) % 12) in scale_pcs
+                    and abs(int(nxt["midi"]) - int(n["midi"])) <= 2
+                    and (float(nxt["start_sec"]) - end_n) <= 0.05
+                ):
+                    continue
+                if prv is not None and (int(prv["midi"]) % 12) in scale_pcs and abs(int(prv["midi"]) - int(n["midi"])) <= 2:
+                    prv_end = float(prv["start_sec"]) + float(prv["dur_sec"])
+                    if (float(n["start_sec"]) - prv_end) <= 0.05:
+                        prv["dur_sec"] = max(float(prv["dur_sec"]), end_n - float(prv["start_sec"]))
+                        continue
+            cleaned.append(n)
+        return cleaned
+
+    return raw_notes
+
+
 def separate_stems_with_roformer(
     roformer_model: Any,
     cfg: dict[str, Any],
@@ -1681,6 +1938,36 @@ def write_job_midi_file(
     return True
 
 
+def refine_hybrid_events(stereo, center, mix, sr, bpm, raw, poly, scale, lead):
+    if __package__:
+        from .hybrid import refine
+    else:
+        from hybrid import refine
+
+    regions = detect_solo_sections_guitar_stem(stereo, sr, bpm, lead)
+    if not regions:
+        return lead
+    bps = bpm / 60.0
+    fallback = [
+        dict(start_sec=e["startBeat"] / bps, dur_sec=e["durationBeats"] / bps,
+             midi=e["midiPitches"][0], confidence=e["confidence"]) for e in lead
+    ]
+    notes = refine(center, mix, sr, bpm, raw, poly, scale, regions, fallback)
+    midis = [fold_to_range(int(note["midi"]), 40, 88) for note in notes]
+    events = []
+    for i, (n, midi, (string, fret)) in enumerate(zip(notes, midis, optimize_fingering(midis, extended=True))):
+        conf = float(n["confidence"]) if midi == n["midi"] else .55
+        events.append({
+            "id": f"hybrid-{i+1}", "label": midi_to_note_name(midi),
+            "kind": "note", "midiPitches": [midi], "stringIndex": string, "fret": fret,
+            "startBeat": round(float(n["start_sec"]) * bps, 6),
+            "durationBeats": round(float(n["dur_sec"]) * bps, 6),
+            "pitchToleranceCents": 50, "timingWindowMs": 260,
+            "confidence": conf, "uncertain": conf < .72,
+        })
+    return events
+
+
 def separate_and_transcribe(
     raw_bytes: bytes,
     filename: str,
@@ -1688,7 +1975,12 @@ def separate_and_transcribe(
     clip_start_sec: float | None = None,
     clip_end_sec: float | None = None,
     splitter: str = "auto",
+    input_type: str = "full_mix",
 ) -> dict[str, Any]:
+    req_input = (input_type or "full_mix").strip().lower()
+    if req_input not in VALID_INPUT_TYPES:
+        raise ValueError("Invalid X-Input-Type; expected 'full_mix', 'guitar_stem' or 'hybrid'.")
+
     passes = max(1, min(5, int(passes)))
     shifts = max(0, min(4, passes - 1))
     t_start = time.time()
@@ -1715,6 +2007,7 @@ def separate_and_transcribe(
 
     mono_full = np.mean(stereo, axis=0)
     rms_all = float(np.sqrt(np.mean(mono_full * mono_full)))
+    is_direct_guitar = req_input == "guitar_stem"
     if rms_all < 0.002 or duration_sec < 0.25:
         return {
             "jobId": "",
@@ -1726,10 +2019,11 @@ def separate_and_transcribe(
             "clipStartSec": c0_used,
             "clipEndSec": c1_used,
             "passes": passes,
-            "splitter": ENGINE.splitter_label(splitter),
+            "inputType": req_input,
+            "splitter": "Direct Guitar Stem (Bypass)" if is_direct_guitar else ENGINE.splitter_label(splitter),
             "recoveredGapNotes": 0,
             "guitarCoveragePct": 0.0,
-            "engine": ENGINE.engine_label(splitter),
+            "engine": "Direct Guitar Stem (Mid/Side pYIN + BasicPitch)" if is_direct_guitar else ENGINE.engine_label(splitter),
             "gpuName": ENGINE.gpu_name,
             "device": ENGINE.device,
             "soloSections": [],
@@ -1738,35 +2032,195 @@ def separate_and_transcribe(
             "tracks": [],
         }
 
-    model, ymt3_model, bp_sess = ENGINE.ensure_loaded()
-    used_splitter = ENGINE.splitter_label(splitter)
-    if used_splitter == "BS-RoFormer-SW":
-        rf_pair = ENGINE.ensure_roformer()
+    hybrid = req_input == "hybrid"
+    if not is_direct_guitar:
+        if not hybrid:
+            model, ymt3_model, bp_sess = ENGINE.ensure_loaded()
+        used_splitter = ENGINE.splitter_label(splitter)
+        rf_pair = ENGINE.ensure_roformer() if used_splitter == "BS-RoFormer-SW" else None
         if rf_pair is not None:
             rf_model, rf_cfg = rf_pair
             stems_np = separate_stems_with_roformer(rf_model, rf_cfg, stereo, passes=passes)
         else:
             used_splitter = "htdemucs_6s"
-            wav_tensor = torch.from_numpy(stereo).unsqueeze(0).to(ENGINE.device)
+            if hybrid:
+                model = ENGINE.ensure_demucs()
+            wav_tensor = torch.from_numpy(stereo).unsqueeze(0).to(ENGINE.device)  # (1, 2, N)
             random.seed(42)
             torch.manual_seed(42)
             if ENGINE.device == "cuda":
                 torch.cuda.manual_seed_all(42)
             with torch.no_grad():
                 sources = apply_model(model, wav_tensor, device=ENGINE.device, shifts=shifts, split=True, overlap=0.25)[0]
-            stems_np = {name: sources[idx].cpu().numpy() for idx, name in enumerate(list(model.sources))}
-    else:
-        wav_tensor = torch.from_numpy(stereo).unsqueeze(0).to(ENGINE.device)  # (1, 2, N)
-        random.seed(42)
-        torch.manual_seed(42)
+            source_names: list[str] = list(model.sources)  # ['drums', 'bass', 'other', 'vocals', 'guitar', 'piano']
+            stems_np = {name: sources[idx].cpu().numpy() for idx, name in enumerate(source_names)}
         if ENGINE.device == "cuda":
-            torch.cuda.manual_seed_all(42)
-        with torch.no_grad():
-            sources = apply_model(model, wav_tensor, device=ENGINE.device, shifts=shifts, split=True, overlap=0.25)[0]
-        source_names: list[str] = list(model.sources)  # ['drums', 'bass', 'other', 'vocals', 'guitar', 'piano']
-        stems_np = {name: sources[idx].cpu().numpy() for idx, name in enumerate(source_names)}
-    if ENGINE.device == "cuda":
-        torch.cuda.empty_cache()
+            torch.cuda.empty_cache()
+
+    # Direct Guitar Stem branch (Suno / DAW isolated guitar): skip 6-stem splitting and YourMT3+ completely
+    if is_direct_guitar or hybrid:
+        if hybrid:
+            mix_stereo, mix_mono = stereo, mono_full
+            stereo = stems_np.get("guitar")
+            if stereo is None or float(np.mean(stereo*stereo)) < .002**2:
+                raise ValueError("No usable guitar stem detected. Try a different splitter or the browser engine.")
+            mono_full = stereo.mean(axis=0)
+        bp_sess = ENGINE.ensure_basic_pitch()
+        job_id = uuid.uuid4().hex[:12]
+        job_dir = STEMS_ROOT / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        if len(ENGINE.recent_jobs) >= (ENGINE.recent_jobs.maxlen or 6):
+            old_id = ENGINE.recent_jobs.popleft()
+            shutil.rmtree(STEMS_ROOT / old_id, ignore_errors=True)
+        ENGINE.recent_jobs.append(job_id)
+
+        has_side = detect_stereo_side_presence(stereo, sr)
+        lead_solo_st = extract_center_solo_stem(
+            stereo,
+            np.zeros_like(stereo),
+            sr,
+            beta=1.05,
+            hpf_hz=185.0 if has_side else 75.0,
+            other_weight=0.0,
+        )
+        to_save_direct: dict[str, np.ndarray] = {"guitar": stereo}
+        if hybrid:
+            to_save_direct.update(full=mix_stereo, backing_no_guitar=mix_stereo - stereo)
+        if float(np.sqrt(np.mean(lead_solo_st * lead_solo_st))) >= 0.004:
+            to_save_direct["lead_solo"] = lead_solo_st
+        stem_urls_direct: dict[str, str] = {}
+        for s_key, arr in to_save_direct.items():
+            p = job_dir / f"{s_key}.wav"
+            sf.write(str(p), np.clip(arr.T, -0.99, 0.99), sr, subtype="PCM_16")
+            stem_urls_direct[s_key] = f"/api/stems/{job_id}/{s_key}.wav"
+
+        if hybrid:
+            drums = stems_np.get("drums", mix_stereo).mean(axis=0)
+            bpm = int(round(estimate_bpm_from_mono(drums if np.mean(drums*drums) > .005**2 else mix_mono, sr)))
+        else:
+            bpm = estimate_bpm_from_mono(mono_full, sr)
+        base_guitar = infer_basic_pitch(
+            bp_sess, mono_full, sr, min_midi=40, max_midi=88, local_chunk_norm=True
+        )
+        detected_key, scale_pcs = detect_song_key(base_guitar)
+        pyin_raw = extract_pyin_lead_notes(lead_solo_st[0], sr, scale_pcs, has_side=has_side)
+        guitar_lead_ev = build_viterbi_lead_events(
+            pyin_raw, scale_pcs, bpm, "ai-glead", prune_overtones=False, merge_vibrato=False
+        )
+        if len(guitar_lead_ev) < 3 and len(base_guitar) >= 3:
+            guitar_lead_ev = build_viterbi_lead_events(base_guitar, scale_pcs, bpm, "ai-glead")
+        if hybrid:
+            guitar_lead_ev = refine_hybrid_events(
+                stereo, lead_solo_st[0], mix_mono, sr, bpm, pyin_raw, base_guitar, scale_pcs, guitar_lead_ev
+            )
+        guitar_poly_ev = raw_notes_to_track_events(base_guitar, bpm, "ai-gpoly", "poly")
+        coverage_pct = compute_guitar_coverage_pct(
+            mono_full, np.zeros_like(mono_full), sr, [*base_guitar, *pyin_raw]
+        )
+
+        tracks_direct: list[dict[str, Any]] = []
+        solo_sections_direct: list[dict[str, Any]] = []
+        if guitar_lead_ev:
+            tracks_direct.append(
+                {
+                    "id": "lead",
+                    "name": f"Guitar Lead / Solo ({len(guitar_lead_ev)})",
+                    "role": "lead",
+                    "stemKey": "lead_solo" if hybrid and "lead_solo" in stem_urls_direct else "guitar",
+                    "uncertainCount": sum(1 for e in guitar_lead_ev if e["uncertain"]),
+                    "events": guitar_lead_ev,
+                }
+            )
+            solo_sections_direct = detect_solo_sections_guitar_stem(stereo, sr, bpm, guitar_lead_ev)
+            if solo_sections_direct:
+                # Solo-only export and the player's loop must cover the same onsets.
+                if hybrid:
+                    for section in solo_sections_direct:
+                        section["noteCount"] = sum(
+                            section["startBeat"] <= e["startBeat"] < section["endBeat"]
+                            for e in guitar_lead_ev
+                        )
+                solo_ev_direct = [
+                    {**ev, "id": f"ai-solo-{idx + 1}"}
+                    for idx, ev in enumerate(
+                        [
+                            e
+                            for e in guitar_lead_ev
+                            if any(
+                                (s["startBeat"] <= e["startBeat"] < s["endBeat"] if hybrid else
+                                 (s["startBeat"] - 0.25) <= e["startBeat"] <= (s["endBeat"] + 0.25))
+                                for s in solo_sections_direct
+                            )
+                        ]
+                    )
+                ]
+                if solo_ev_direct and (hybrid or len(solo_ev_direct) < len(guitar_lead_ev)):
+                    tracks_direct.append(
+                        {
+                            "id": "solos_only",
+                            "name": f"Solos Only ({len(solo_ev_direct)} · {len(solo_sections_direct)} solos)",
+                            "role": "solo_only",
+                            "stemKey": "lead_solo" if "lead_solo" in stem_urls_direct else "guitar",
+                            "uncertainCount": sum(1 for e in solo_ev_direct if e["uncertain"]),
+                            "events": solo_ev_direct,
+                        }
+                    )
+        if guitar_poly_ev:
+            tracks_direct.append(
+                {
+                    "id": "poly_guitar",
+                    "name": f"Guitar Full (Polyphonic · {len(guitar_poly_ev)})",
+                    "role": "poly_guitar",
+                    "stemKey": "guitar",
+                    "uncertainCount": sum(1 for e in guitar_poly_ev if e["uncertain"]),
+                    "events": guitar_poly_ev,
+                }
+            )
+        chord_ev_direct = extract_chords_from_harmonic_stem(mix_mono if hybrid else mono_full, sr, bpm)
+        if chord_ev_direct:
+            tracks_direct.append(
+                {
+                    "id": "chords",
+                    "name": f"Rhythm Chords ({len(chord_ev_direct)})",
+                    "role": "chords",
+                    "stemKey": "full" if hybrid else "guitar",
+                    "uncertainCount": sum(1 for e in chord_ev_direct if e["uncertain"]),
+                    "events": chord_ev_direct,
+                }
+            )
+
+        midi_url_direct: str | None = None
+        try:
+            midi_path_direct = job_dir / "transcription.mid"
+            if write_job_midi_file(midi_path_direct, bpm, tracks_direct, raw_ymt3_notes=None):
+                midi_url_direct = f"/api/midi/{job_id}/transcription.mid"
+        except Exception as midi_err:
+            print(f"[warn] MIDI export failed: {midi_err}", file=sys.stderr, flush=True)
+
+        elapsed_direct = round(time.time() - t_start, 2)
+        return {
+            "jobId": job_id,
+            "title": title,
+            "bpm": int(round(bpm)),
+            "detectedKey": detected_key,
+            "durationSec": round(duration_sec, 2),
+            "fullDurationSec": round(full_duration_sec, 2),
+            "clipStartSec": c0_used,
+            "clipEndSec": c1_used,
+            "elapsedSec": elapsed_direct,
+            "passes": passes,
+            "inputType": req_input,
+            "splitter": used_splitter if hybrid else "Direct Guitar Stem (Bypass)",
+            "recoveredGapNotes": 0,
+            "guitarCoveragePct": coverage_pct,
+            "engine": f"Hybrid ({used_splitter} + center pYIN + Basic Pitch + harmonics)" if hybrid else "Direct Guitar Stem (Mid/Side pYIN + BasicPitch)",
+            "gpuName": ENGINE.gpu_name,
+            "device": ENGINE.device,
+            "soloSections": solo_sections_direct,
+            "midiUrl": midi_url_direct,
+            "stems": stem_urls_direct,
+            "tracks": tracks_direct,
+        }
 
     # Save playable WAV stems locally
     job_id = uuid.uuid4().hex[:12]
@@ -2045,6 +2499,7 @@ def separate_and_transcribe(
         "clipEndSec": c1_used,
         "elapsedSec": elapsed,
         "passes": passes,
+        "inputType": req_input,
         "splitter": used_splitter,
         "recoveredGapNotes": len(recovered),
         "guitarCoveragePct": coverage_pct,
@@ -2079,7 +2534,7 @@ class AiStudioHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header(
                 "Access-Control-Allow-Headers",
-                "Content-Type, X-Filename, X-Passes, X-Clip-Start, X-Clip-End, X-Splitter",
+                "Content-Type, X-Filename, X-Passes, X-Clip-Start, X-Clip-End, X-Splitter, X-Input-Type",
             )
 
     def _send_json(self, code: int, payload: Any) -> None:
@@ -2109,6 +2564,7 @@ class AiStudioHandler(BaseHTTPRequestHandler):
                     "splitter": ENGINE.splitter_label(),
                     "splitters": ["roformer", "demucs"] if ENGINE.has_roformer() else ["demucs"],
                     "roformerReady": ENGINE.has_roformer(),
+                    "inputTypes": list(VALID_INPUT_TYPES),
                     "gpuName": ENGINE.gpu_name,
                     "device": ENGINE.device,
                     "stems": ["drums", "bass", "other", "vocals", "guitar", "piano", "lead_solo"],
@@ -2176,6 +2632,7 @@ class AiStudioHandler(BaseHTTPRequestHandler):
         raw_clip_start = self.headers.get("X-Clip-Start") or (qs.get("clipStart", [""])[0])
         raw_clip_end = self.headers.get("X-Clip-End") or (qs.get("clipEnd", [""])[0])
         splitter = self.headers.get("X-Splitter") or (qs.get("splitter", ["auto"])[0])
+        input_type = self.headers.get("X-Input-Type") or (qs.get("inputType", ["full_mix"])[0])
         try:
             clip_start_sec = float(raw_clip_start) if str(raw_clip_start).strip() != "" else None
             clip_end_sec = float(raw_clip_end) if str(raw_clip_end).strip() != "" else None
@@ -2191,6 +2648,7 @@ class AiStudioHandler(BaseHTTPRequestHandler):
                 clip_start_sec=clip_start_sec,
                 clip_end_sec=clip_end_sec,
                 splitter=splitter,
+                input_type=input_type,
             )
             self._send_json(HTTPStatus.OK, result)
         except ValueError as verr:
@@ -2201,8 +2659,10 @@ class AiStudioHandler(BaseHTTPRequestHandler):
 
 def run_self_test() -> int:
     fb_wav = ROOT / "fixtures" / "v1" / "full_band_solo.wav"
+    riff_wav = ROOT / "fixtures" / "v1" / "first_riff.wav"
     sil_wav = ROOT / "fixtures" / "v1" / "silence.wav"
     assert fb_wav.exists(), f"Missing {fb_wav}"
+    assert riff_wav.exists(), f"Missing {riff_wav}"
     assert sil_wav.exists(), f"Missing {sil_wav}"
 
     res_fb = separate_and_transcribe(fb_wav.read_bytes(), "full_band_solo.wav", passes=2)
@@ -2217,6 +2677,18 @@ def run_self_test() -> int:
                 cur += 1
         matched = cur
 
+    res_gs = separate_and_transcribe(riff_wav.read_bytes(), "first_riff.wav", passes=2, input_type="guitar_stem")
+    expected_riff = [40, 45, 50, 55, 59, 64, 59, 50]
+    gs_lead = next((t for t in res_gs["tracks"] if t["role"] == "lead"), None)
+    gs_matched = 0
+    if gs_lead:
+        cur = 0
+        for ev in gs_lead["events"]:
+            m = ev["midiPitches"][0]
+            if cur < len(expected_riff) and m == expected_riff[cur]:
+                cur += 1
+        gs_matched = cur
+
     ymt3_loaded = ENGINE.ymt3_model is not None
     ymt3_gpu_notes = 0
     if ymt3_loaded:
@@ -2227,11 +2699,18 @@ def run_self_test() -> int:
         ymt3_gpu_notes = len(ymt3_probe)
 
     res_sil = separate_and_transcribe(sil_wav.read_bytes(), "silence.wav", passes=1)
+    res_gs_sil = separate_and_transcribe(sil_wav.read_bytes(), "silence.wav", passes=1, input_type="guitar_stem")
     bad_clip_rejected = False
     try:
         separate_and_transcribe(fb_wav.read_bytes(), "full_band_solo.wav", passes=1, clip_start_sec=10.0, clip_end_sec=2.0)
     except ValueError:
         bad_clip_rejected = True
+
+    bad_input_type_rejected = False
+    try:
+        separate_and_transcribe(riff_wav.read_bytes(), "first_riff.wav", passes=1, input_type="bogus")
+    except ValueError:
+        bad_input_type_rejected = True
 
     midi_ok = False
     if res_fb.get("midiUrl") and res_fb.get("jobId"):
@@ -2241,6 +2720,15 @@ def run_self_test() -> int:
         if mid_p.exists():
             mf = mido.MidiFile(str(mid_p))
             midi_ok = len(mf.tracks) >= 2
+
+    gs_midi_ok = False
+    if res_gs.get("midiUrl") and res_gs.get("jobId"):
+        import mido  # noqa: WPS433
+
+        gs_mid_p = STEMS_ROOT / res_gs["jobId"] / "transcription.mid"
+        if gs_mid_p.exists():
+            gs_mf = mido.MidiFile(str(gs_mid_p))
+            gs_midi_ok = len(gs_mf.tracks) >= 2
 
     summary = {
         "device": ENGINE.device,
@@ -2260,14 +2748,30 @@ def run_self_test() -> int:
         "full_band_stems": sorted(res_fb["stems"].keys()),
         "has_lead_solo_stem": "lead_solo" in res_fb["stems"],
         "midi_valid": midi_ok,
+        "guitar_stem_inputType": res_gs.get("inputType"),
+        "guitar_stem_engine": res_gs.get("engine"),
+        "guitar_stem_stems": sorted(res_gs["stems"].keys()),
+        "guitar_stem_riff_matched": gs_matched,
+        "guitar_stem_riff_expected": len(expected_riff),
+        "guitar_stem_midi_valid": gs_midi_ok,
+        "guitar_stem_silence_tracks": len(res_gs_sil["tracks"]),
         "bad_clip_rejected": bad_clip_rejected,
+        "bad_input_type_rejected": bad_input_type_rejected,
         "solo_notes_matched": matched,
         "solo_notes_expected": len(expected_solo),
         "silence_tracks": len(res_sil["tracks"]),
     }
     print(json.dumps(summary, indent=2))
     ymt3_ok = (not YOURMT3_CKPT.exists()) or (ymt3_loaded and ymt3_gpu_notes >= 15)
-    return 0 if (ymt3_ok and matched >= 7 and len(res_fb["tracks"]) >= 2 and "lead_solo" in res_fb["stems"] and midi_ok and bad_clip_rejected and len(res_sil["tracks"]) == 0) else 1
+    gs_ok = (
+        res_gs.get("inputType") == "guitar_stem"
+        and "Direct Guitar Stem" in str(res_gs.get("engine", ""))
+        and "guitar" in res_gs["stems"]
+        and gs_matched >= len(expected_riff)
+        and gs_midi_ok
+        and len(res_gs_sil["tracks"]) == 0
+    )
+    return 0 if (ymt3_ok and gs_ok and matched >= 7 and len(res_fb["tracks"]) >= 2 and "lead_solo" in res_fb["stems"] and midi_ok and bad_clip_rejected and bad_input_type_rejected and len(res_sil["tracks"]) == 0) else 1
 
 
 def main() -> int:
@@ -2280,7 +2784,7 @@ def main() -> int:
     if args.self_test:
         return run_self_test()
 
-    ENGINE.ensure_loaded()
+    # Initialize only the models required by the requested engine on first use.
     srv = ThreadingHTTPServer((args.host, args.port), AiStudioHandler)
     print(f"FretForge AI 6-Stem Studio listening on http://{args.host}:{args.port} (device={ENGINE.device})", flush=True)
     try:
