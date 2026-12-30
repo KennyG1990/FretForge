@@ -5,7 +5,7 @@
 - **Status:** `VERIFIED`
 - **Requirements:** `FF-15` (Song/Tab Import & Playable Highway), `FF-09` (TabHighway Clarity & Timing)
 
-## 1. Reproduced Root Causes (Diagnosed on the project’s Uploaded 293.52s F#m Rock/Metal Song)
+## 1. Reproduced Root Causes (Diagnosed on an Uploaded 293.52s F#m Rock/Metal Song)
 Auditioned the uploaded audio directly (`0:00–0:07` solo piano intro, `0:07–0:22` Intro Lead Solo #1, `2:05–2:22` Solo #2, `3:25–3:33` Solo #3a high bends, `3:33–3:48` Solo #3b 16th-note shred) and compared stem RMS / Basic Pitch outputs:
 1. **`other` stem split away Lead Solo notes:** `htdemucs_6s` routed heavy/lead solo notes partly into `other` (`Solo 1`: `raw_g=231` vs `raw_g+o=282`; `Solo 2`: `raw_g=264` vs `raw_g+o=359`; `Solo 3b shred`: `raw_g=208` vs `raw_g+o=376`). Lead extraction on `guitar`-only dropped huge portions of the solo.
 2. **Low rhythm chugs hijacked Lead (`min_midi=40`, `0.25`-beat grid):** Without high-pass isolation, heavy `F#2 / C#3 / F#3 / E3` rhythm power-chords overlapped Lead Solo slots (`Solo 1` had only `16/90` high solo notes `>= C4`; `Solo 3a` ping-ponged to `E3 / A2`).

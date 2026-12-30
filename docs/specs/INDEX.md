@@ -1,6 +1,6 @@
 # FretForge Segmented Task Specs Index
 
-Each non-trivial task lives in its own focused, bounded spec sheet under `docs/specs/`. (Monolithic `BACKLOG.md` and `SESSION-HANDOFF.md` were frozen on `2026-12-06` 's instruction.)
+Each non-trivial task lives in its own focused, bounded spec sheet under `docs/specs/`. (Monolithic `BACKLOG.md` and `SESSION-HANDOFF.md` were frozen on `2026-12-06`.)
 
 | Unit | Spec Sheet | Status | Summary |
 |---|---|---|---|

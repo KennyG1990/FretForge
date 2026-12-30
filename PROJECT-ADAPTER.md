@@ -32,7 +32,7 @@
 - Deterministic audio fixtures: `fixtures/v1/*.wav` (16-bit PCM mono 48 kHz & 44.1 kHz, compatible with Chromium `--use-file-for-fake-audio-capture`).
 
 ## Gates & Policies
-- **Machine vs Experience Gate:** Rust benchmark + Vitest prove DSP math and state-machine invariants; browser `AudioWorklet` + WASM + Playwright screenshot inspection prove web audio pipeline and visible UI. **Physical human-played guitar recordings** and **physical Android device / Oboe latency** require the project’s hardware and MUST remain `PARTIAL` until maintainer executes them.
+- **Machine vs Experience Gate:** Rust benchmark + Vitest prove DSP math and state-machine invariants; browser `AudioWorklet` + WASM + Playwright screenshot inspection prove web audio pipeline and visible UI. **Physical human-played guitar recordings** and **physical Android device / Oboe latency** require real hardware and MUST remain `PARTIAL` until they are run on it.
 - **Privacy, Network, Spending, Credentials:** 100% offline-first; zero external network requests during runtime; zero raw audio retention or upload by default; zero paid APIs/CI; zero credentials in repo; zero LLM calls in deterministic scoring.
 - **Git & Remote Ownership:** Read-only Git inspection allowed after initial clone; never `commit`, `push`, switch/create branches, `reset`, `clean`, or alter remote GitHub issues/PRs without explicit per-operation user authorization.
 - **Isolation & Rollback:** Keep pure DSP in `crates/fretforge-dsp` with zero external crate deps; keep static `prototype/index.html` untouched as historical demo; rollback is `git checkout -- <file>` / removing untracked scaffold files (only when authorized).

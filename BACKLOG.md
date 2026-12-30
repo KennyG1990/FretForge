@@ -26,7 +26,7 @@ Status vocabulary: `SPECIFIED` | `VERIFIED` | `PARTIAL` | `FAILED` | `BLOCKED` |
 | FF-12 | #12 Lesson authoring | P1 | M2 | VERIFIED | **Done (evidenced):** Strict Zod `1.0.0` schema validator (`lessonSchema.ts`), positive+negative tests + live Tools authoring panel. |
 | FF-20 | #20 Timed tablature highway | P1 | M2 | VERIFIED | **Done (evidenced):** 6-lane `e-B-G-D-A-E` highway, count-in, `50/75/90/100%` tempo, seek, loop, landscape screenshot verified unclipped. |
 | FF-21 | #21 Song & chord catalog / ungraded | P1 | M2 | VERIFIED | **Done (evidenced):** Song search/filter/favorites, chord library with live drill, distinct Ungraded Free Play isolated from mastery. |
-| FF-15 | #15 User-owned song imports | P2 | M3 (Pulled forward by user) | PARTIAL | **Done (evidenced):** Pure-Rust WASM full-song audio-to-tab transcriber (`ff_transcribe_*`, `93,395 B`, `0` imports, `8/8` riff + `4/4` chords `Em->Am->C->G` + `0` events on silence/white noise, optional Stereo Sides `L-R`), ASCII Tab / Standard MIDI / MusicXML importers, audible `TabHighway` (`Guide Sound` + synced `Song Audio`), interactive event editor (`ImportStudioScreen`), `customSongs` persistence, `docs/NORTH-STAR.md`, Vitest `13/13` + Chrome E2E Audits 6–8 + screenshots `07`–`08`. **Remaining gap:** Live test on the project’s own full-length Suno `.mp3`/`.wav` file and real guitar play-along verification. |
+| FF-15 | #15 User-owned song imports | P2 | M3 (Pulled forward by user) | PARTIAL | **Done (evidenced):** Pure-Rust WASM full-song audio-to-tab transcriber (`ff_transcribe_*`, `93,395 B`, `0` imports, `8/8` riff + `4/4` chords `Em->Am->C->G` + `0` events on silence/white noise, optional Stereo Sides `L-R`), ASCII Tab / Standard MIDI / MusicXML importers, audible `TabHighway` (`Guide Sound` + synced `Song Audio`), interactive event editor (`ImportStudioScreen`), `customSongs` persistence, `docs/NORTH-STAR.md`, Vitest `13/13` + Chrome E2E Audits 6–8 + screenshots `07`–`08`. **Remaining gap:** Live test on a real full-length Suno `.mp3`/`.wav` file and real guitar play-along verification. |
 | FF-13, 14, 17 | M3 Expansion | P2 | M3 | Deferred | Out of current scope (`AI tutor`, `alt tunings/techniques`, `cross-platform desktop/mobile packaging`). |
 | OPS-01 | #23 Create/link Projects v2 board | Ops | Ops | BLOCKED | Local `gh` keyring token invalid; requires `gh auth login` + `gh auth refresh -s project` then `python bootstrap.py`. |
 
@@ -34,7 +34,7 @@ Status vocabulary: `SPECIFIED` | `VERIFIED` | `PARTIAL` | `FAILED` | `BLOCKED` |
 
 ## Task Record — Unit 1: Rust DSP Core (`fretforge-dsp`) & Offline Fixture Harness (`fretforge-bench`)
 Task: M0 DSP Feasibility Core, Chord Spectral Matcher & Independent WAV Benchmark (`FF-01`, `FF-02`, `FF-03`, `FF-07`, `FF-16`)
-Lane: FULL | Status: PARTIAL (all desktop/offline/WASM gates VERIFIED; physical guitar & Android Oboe hardware gates remain maintainer-gated)
+Lane: FULL | Status: PARTIAL (all desktop/offline/WASM gates VERIFIED; physical guitar & Android Oboe hardware gates remain open)
 
 BASELINE
 - Revision/version: `f81ec05b7f58179b4243ccccf6865ad55c9afc46`
@@ -74,13 +74,13 @@ AAR (Unit 1)
 - Sustain: Zero-dependency pure-Rust DSP crate + Karplus-Strong WAV bench caught real octave/harmonic weighting defects immediately before touching UI.
 - Improve approach: Normalize synthetic pluck envelopes by body RMS with frequency-compensated decay from the start; inspect individual failure telemetry early.
 - Improve tools: Behind sandboxed TLS proxies, use `git -c http.sslBackend=openssl` and Python `SSL_CERT_FILE` for verified toolchain tarballs.
-- Highest-risk evidenced weakness: DSP benchmark currently validates against Karplus-Strong synthesized plucks/chords (`48k`/`44.1k`), not real human room-mic recordings with fret buzz, acoustic room reverb, and variable pick attack -> Fix: maintainer records real acoustic/electric test samples in Morning Test Script and feeds them through `fretforge-bench` + live app.
+- Highest-risk evidenced weakness: DSP benchmark currently validates against Karplus-Strong synthesized plucks/chords (`48k`/`44.1k`), not real human room-mic recordings with fret buzz, acoustic room reverb, and variable pick attack -> Fix: record real acoustic/electric test samples with the Morning Test Script and feed them through `fretforge-bench` + live app.
 
 ---
 
 ## Task Record — Unit 2: FretForge Offline-First Web/WASM App & Browser E2E (`FF-04`..`FF-12`, `FF-18`..`FF-21`)
 Task: React/TS/WASM Offline Web App, Original Course 1, Tab Highway, Persistence, Schema Validator & Playwright Chrome E2E
-Lane: FULL | Status: PARTIAL (Web/WASM/UI/E2E gates VERIFIED; Android APK & physical guitar gates remain maintainer-gated)
+Lane: FULL | Status: PARTIAL (Web/WASM/UI/E2E gates VERIFIED; Android APK & physical guitar gates remain open)
 
 BASELINE
 - Inherited Unit 1 WASM (`target/wasm32-unknown-unknown/release/fretforge_dsp.wasm`, `82,260 bytes`, 0 imports) + repo `HEAD f81ec05b`.
@@ -115,14 +115,14 @@ AAR (Unit 2)
 - Sustain: Running real Chrome `--use-file-for-fake-audio-capture` with `AudioWorklet` + inspecting screenshots via `read_file` caught 3 real UX/runtime defects that unit tests could never detect.
 - Improve approach: Emit audio status synchronously on stream start before `enumerateDevices()`, include inline data-URI favicon in offline apps, and bypass `http_proxy` for `127.0.0.1` harnesses.
 - Improve tools: `e2e_verify.py` now checks `console_errors`, `external_requests`, `mic_pill`, and landscape screenshots automatically.
-- Highest-risk evidenced weakness: `AudioContext` + `AudioWorklet` latency and mic gain vary across physical Windows laptops/USB audio interfaces and Android WebView/Oboe paths -> Fix: Morning live guitar test via `launch_fretforge.bat` on the project’s machine, then Capacitor/Oboe Android spike (`M0` physical gate).
+- Highest-risk evidenced weakness: `AudioContext` + `AudioWorklet` latency and mic gain vary across physical Windows laptops/USB audio interfaces and Android WebView/Oboe paths -> Fix: Morning live guitar test via `launch_fretforge.bat` on real hardware, then Capacitor/Oboe Android spike (`M0` physical gate).
 
 ---
 
 ## Task Record — Unit 3: FF-15 Full-Song Audio-to-Tab, Score Importers, Audible TabHighway, North Star & GitHub Sync
 Task: Song Audio-to-Tab Transcriber, ASCII/MIDI/MusicXML Importers, Audible Play-Along TabHighway, `docs/NORTH-STAR.md` & GitHub `main` + Issue Sync (`FF-15`, `FF-09`, `FF-20`, `OPS-01`)
 Lane: FULL
-Status: PARTIAL (all offline Rust/WASM/Vitest/Playwright E2E & visual gates VERIFIED; live Suno MP3 human test & #23 Projects v2 CLI auth remain maintainer-gated)
+Status: PARTIAL (all offline Rust/WASM/Vitest/Playwright E2E & visual gates VERIFIED; live Suno MP3 human test & #23 Projects v2 CLI auth remain open)
 
 BASELINE
 - Post-Unit-2 clean verified state (`cargo test` 6/6, `vitest` 7/7, `e2e_verify.py` 6/6). No prior full-song transcription or score importer existed.
@@ -164,13 +164,13 @@ VALIDATE (re-run after final edit)
 - `cd apps/web && npm run build` -> exit 0 (`dist/assets/index-BLlLiB13.js 390.05 kB`).
 - `python scripts/e2e_verify.py` -> exit 0 (`all_passed: true`, `9/9` audits including `import_audio_wav_to_tab`, `import_audio_silence_negative`, `import_ascii_tab_playable`, `0` external requests, `0` console/page errors; `evidence/e2e-browser-report.json`).
 - Visual Experience Gate: inspected `evidence/screenshots/05-learn-portrait-mobile.png`, `07-import-audio-to-tab.png`, `08-import-ascii-tab-editor.png` via `read_file`; all controls, editors, and 6-tab bottom nav unclipped and legible.
-- Unavailable: Live human upload/play-along on the project’s Suno `.mp3` track and `#23 [OPS-01]` GitHub Projects v2 CLI creation (local `gh` keyring expired).
+- Unavailable: Live human upload/play-along on a real Suno `.mp3` track and `#23 [OPS-01]` GitHub Projects v2 CLI creation (local `gh` keyring expired).
 
 REVIEW
 - All planned `FF-15` audio-to-tab, score importer, audible `TabHighway`, `NORTH-STAR.md`, `main` push (`30b0f0d`, `21fdc22`, `8190860`), and E2E audits `done (evidenced)`; physical guitar, Suno `.mp3` human test, Android Oboe, and `FF-22` video audit tracked honestly as `partial`/`pending`; GitHub issue writes (`#1`–`#23`) and `#23 [OPS-01]` Projects v2 board blocked by missing MCP write token / expired local `gh` keyring token (compensated with dry-run-verified `scripts/sync_github_tracker.py`). Zero `target/`, `node_modules/`, `dist/`, or credentials staged.
 
 CLOSE
-- Status: PARTIAL (`FF-15` offline audio-to-tab, score importers, audible `TabHighway`, desktop Chrome E2E, and `origin/main` push @ `8190860` **VERIFIED**; live Suno `.mp3` human test & physical guitar/Android gates remain maintainer-gated; GitHub issue writes & `#23 [OPS-01]` **BLOCKED** pending auth).
+- Status: PARTIAL (`FF-15` offline audio-to-tab, score importers, audible `TabHighway`, desktop Chrome E2E, and `origin/main` push @ `8190860` **VERIFIED**; live Suno `.mp3` human test & physical guitar/Android gates remain open; GitHub issue writes & `#23 [OPS-01]` **BLOCKED** pending auth).
 - Remaining risks/blockers: Heuristic `L-R` stereo sides + DSP chroma/YIN on dense full-band Suno mixes vs neural stems; GitHub MCP write auth + `#23 [OPS-01]` `gh` keyring auth.
 - Suggested commit title: `docs(ops): record GitHub write-auth blocker and add idempotent issue sync script`
 
@@ -179,7 +179,7 @@ AAR (Unit 3)
 - Sustain: Reusing `crates/fretforge-dsp` harmonic-suppressed FFT chroma + YIN inside WASM gave full-length zero-paywall audio-to-tab with zero Python/CUDA setup pain (important since system PyTorch 2.5.1+cu121 does not support RTX 5070 `sm_120`); caught and corrected optimistic pre-sync wording in docs immediately after MCP write failed.
 - Improve approach: Never write post-execution sync claims into docs prior to running the remote API calls; add `@types/node` upfront whenever Vitest tests read local fixture files via `node:fs`.
 - Improve tools: Pre-flight write auth on `github-mcp-server` / `gh auth status` before scheduling remote issue updates, and fall back to a `--dry-run`-verified CLI sync script (`scripts/sync_github_tracker.py`) when blocked.
-- Highest-risk evidenced weakness: Pure-DSP `L-R` stereo sides + YIN/chroma separation on dense full-band commercial/Suno mixes can leave `?` uncertain events where drums/vocals overlap guitar frequencies -> Bounded experiment: maintainer tests an actual Suno `.mp3` via `Import` (`Hybrid` / `Chords Only` + `Stereo Sides (L-R)`) and flags accuracy gaps for an optional M3 local neural stem helper once PyTorch adds RTX 5070 `sm_120` support.
+- Highest-risk evidenced weakness: Pure-DSP `L-R` stereo sides + YIN/chroma separation on dense full-band commercial/Suno mixes can leave `?` uncertain events where drums/vocals overlap guitar frequencies -> Bounded experiment: test an actual Suno `.mp3` via `Import` (`Hybrid` / `Chords Only` + `Stereo Sides (L-R)`) and flag accuracy gaps for an optional M3 local neural stem helper once PyTorch adds RTX 5070 `sm_120` support.
 - Lessons banked: Recorded in `docs/WORK-LOG.md` & `BACKLOG.md`.
 
 ---
@@ -187,13 +187,13 @@ AAR (Unit 3)
 ## Task Record — Unit 4: Audible Notes + Volume Slider, 0–100% Speed Slider, Standard Musical Notation & Notation Trainer
 Task: Audible `TabHighway` Volume Slider (`0–100%`), Continuous Speed Slider (`0–100%`), Standard Guitar Treble-Clef (`8vb`) Musical Notation View + MusicXML Export, and Interactive Musical Notation Lessons (`L07`–`L09`) + `NotationTrainer`
 Lane: FULL
-Status: PARTIAL (all Web/JS/TS/WASM, Vitest `18/18`, Chrome E2E `11/11`, and visual screenshot gates VERIFIED; live human guitar & speaker listening check on the project’s machine remain maintainer-gated)
+Status: PARTIAL (all Web/JS/TS/WASM, Vitest `18/18`, Chrome E2E `11/11`, and visual screenshot gates VERIFIED; live human guitar & speaker listening check on real hardware remain open)
 
 BASELINE
 - Clean `main` @ `7e8d679`; prior Unit 3 had discrete `50/75/90/100%` `<select>` tempo, fixed `0.7` backing gain, un-attenuated synth gain, and no Standard Musical Notation renderer or trainer.
 
 RECONCILE
-- Extended `contracts.ts` (`playbackVolume`, `StepDisplayMode`), `lessonSchema.ts` (`displayMode`), `profileStore.ts`, `guitarSynth.ts` (`setMasterVolume`), `TabHighway.tsx`, `SongsScreen.tsx`, `ImportStudioScreen.tsx`, `LessonScreen.tsx`, `LearnScreen.tsx`, `ToolsScreen.tsx`, `curriculum.ts`, `SettingsScreen.tsx`, `App.tsx`, and `scripts/e2e_verify.py` (port `4179`, never touching the project’s `4173` server).
+- Extended `contracts.ts` (`playbackVolume`, `StepDisplayMode`), `lessonSchema.ts` (`displayMode`), `profileStore.ts`, `guitarSynth.ts` (`setMasterVolume`), `TabHighway.tsx`, `SongsScreen.tsx`, `ImportStudioScreen.tsx`, `LessonScreen.tsx`, `LearnScreen.tsx`, `ToolsScreen.tsx`, `curriculum.ts`, `SettingsScreen.tsx`, `App.tsx`, and `scripts/e2e_verify.py` (port `4179`, never touching the live `4173` server).
 - Reused `musicXmlParser.ts` schema contracts (`divisions`, `<notations><technical><string><fret>`) for full bidirectional MusicXML round-trip export (`exportSongToMusicXml`).
 - Capability-map delta: Updated in [CAPABILITY-MAP.md](CAPABILITY-MAP.md).
 
@@ -205,7 +205,7 @@ PLAN
   4. Add 3 original notation lessons (`L07`–`L09` in `curriculum.ts`, `LearnScreen.tsx`, `LessonScreen.tsx`) and an interactive `NotationTrainer` (`Tools -> Notation Trainer`) supporting live WASM mic sight-reading and clickable staff/fretboard exploration.
 - Authoritative refs: `docs/REQUIREMENTS.md` (`FF-04`, `FF-06`, `FF-09`, `FF-15`, `FF-18`, `FF-20`), `docs/NORTH-STAR.md`, `PROJECT-ADAPTER.md`.
 - In scope: `apps/web/src/{App.tsx,types/contracts.ts,styles/app.css}`, `apps/web/src/audio/guitarSynth.ts`, `apps/web/src/engine/lessonSchema.ts`, `apps/web/src/storage/profileStore.ts`, `apps/web/src/music/{notation.ts,notation.test.ts}`, `apps/web/src/components/{StaffNotation.tsx,TabHighway.tsx,NotationTrainer.tsx}`, `apps/web/src/content/curriculum.ts`, `apps/web/src/screens/{LearnScreen.tsx,LessonScreen.tsx,SongsScreen.tsx,ImportStudioScreen.tsx,ToolsScreen.tsx,SettingsScreen.tsx}`, `scripts/e2e_verify.py` (port `4179`, never killing port `4173`).
-- Out of scope: Modifying Rust DSP/WASM, killing user's active `4173` server, or writing outside `FretForge`.
+- Out of scope: Modifying Rust DSP/WASM, killing the active `4173` server, or writing outside `FretForge`.
 - Rollback: `7e8d679` / `git revert`.
 - Acceptance criteria & negative checks:
   1. `npm run typecheck` (`0` errors), `npm test` (including `notation.test.ts`: `midiToStaffNote`, MusicXML round-trip + empty-song negative throw, `L07`–`L09` schema validation, `TabHighway` `0–100%` speed freeze & view switch), `npm run build` (clean `apps/web/dist` refresh).
@@ -227,14 +227,14 @@ VALIDATE (re-run after final CSS edit)
 - Visual Experience Gate: inspected `09-songs-notation-controls.png`, `10-notation-trainer.png`, `01-learn-desktop.png`, `05-learn-portrait-mobile.png`, and `04-tab-highway-landscape.png` (after CSS fix tightening landscape slider badges so `844x390` renders on one clean row with zero clipping).
 
 REVIEW
-- All planned Unit 4 controls, sliders, MusicXML export, notation lessons, and trainer checks `done (evidenced)`. Hardware speaker/guitar audition remains maintainer-gated on `http://127.0.0.1:4173` after refresh.
+- All planned Unit 4 controls, sliders, MusicXML export, notation lessons, and trainer checks `done (evidenced)`. Hardware speaker/guitar audition remains open on `http://127.0.0.1:4173` after refresh.
 
 CLOSE
-- Status: PARTIAL (all Unit 4 offline/Chrome/Vitest/visual gates **VERIFIED**; human guitar + speaker audition check remains maintainer-gated).
+- Status: PARTIAL (all Unit 4 offline/Chrome/Vitest/visual gates **VERIFIED**; human guitar + speaker audition check remains open).
 - Suggested commit title: `feat(web): add audible volume/0-100% speed sliders, standard musical notation, MusicXML export, and notation trainer`
 
 AAR (Unit 4)
-- Triggers: (1) Visual inspection of `04-tab-highway-landscape.png` caught slider badge wrapping/clipping at `844x390` landscape height after adding Speed/Volume sliders; (2) avoided port `4173` collision with the project’s live preview server by isolating E2E on port `4179`.
+- Triggers: (1) Visual inspection of `04-tab-highway-landscape.png` caught slider badge wrapping/clipping at `844x390` landscape height after adding Speed/Volume sliders; (2) avoided port `4173` collision with the live preview server by isolating E2E on port `4179`.
 - Sustain: Screenshot Experience Gate at `844x390` immediately exposed the wrapped `75%` badge that automated DOM assertions missed.
 - Improve approach: Apply `flex-wrap: nowrap; min-width: 0` inside landscape compact rules whenever adding multi-slider rows.
 - Improve tools: Keeping `e2e_verify.py` on a dedicated non-default port (`4179`) prevents test runs from disrupting an open user preview on `4173`.
@@ -246,7 +246,7 @@ AAR (Unit 4)
 ## Task Record — Unit 5: Multi-Track Audio-to-Tab (WASM HPSS Solo + Local AI 6-Stem Demucs/Basic Pitch + IndexedDB Audio)
 Task: Multi-Track Audio-to-Tab Separation (`Lead Guitar / Solo`, `Guitar Full`, `Rhythm Chords`, `Bass`, `Vocals`) with Rust WASM Spectral HPSS, Local `htdemucs_6s` + `Basic Pitch` ONNX Studio, and IndexedDB Stem Persistence (`FF-15`, `FF-09`)
 Lane: FULL
-Status: VERIFIED (offline Rust DSP, WASM, Vitest, Chrome E2E, live `:4174` AI Studio HTTP & stem download, and visual screenshots all passed; GitHub issue sync `#1`–`#23` remains external-auth `BLOCKED` and live audition with the project’s Suno `.mp3` on his speakers is ready on `4173`/`4174`)
+Status: VERIFIED (offline Rust DSP, WASM, Vitest, Chrome E2E, live `:4174` AI Studio HTTP & stem download, and visual screenshots all passed; GitHub issue sync `#1`–`#23` remains external-auth `BLOCKED` and live audition with a real Suno `.mp3` on speakers is ready on `4173`/`4174`)
 
 BASELINE
 - Pushed `origin/main` at `853456b`; open user preview server on `http://127.0.0.1:4173` (`PID 49824`) preserved untouched; RTX 5070 (`sm_120`) confirmed unsupported under PyTorch `2.5.1+cu121` (`RuntimeError: no kernel image`), triggering clean CPU fallback.
@@ -262,7 +262,7 @@ PLAN
   1. Reuse `ChordAnalyzer` FFT in `chord.rs` -> upgrade `transcribe.rs` with STFT Spectral HPSS + locally-whitened harmonic comb melody/solo & bass extractors (`MAX_HALF_HZ = 22.0`, generalized `k = 2..=16` integer-harmonic ghost suppression, log-compressed chroma) + add `full_band_solo.wav` stress fixture in `fretforge-bench`.
   2. Set up isolated `.venv` + cached `.models/` (`htdemucs_6s` + Spotify `Basic Pitch` `nmp.onnx`) and `scripts/ai_studio_server.py` (`127.0.0.1:4174`, `ffmpeg`-backed full-song separation, silence rejection).
   3. Add `SongTrack[]`, IndexedDB `audioBlobStore.ts`, `ImportStudioScreen` multi-track switcher + stem audio selector, `midiParser.ts` all-track support, and `SongsScreen` persistent track + stem loading.
-  4. Verify Rust (`cargo test`, `clippy`, `wasm32`, `fretforge-bench`), Vitest, Vite build, Chrome E2E on isolated port `4179` (leaving the project’s `4173` server untouched), live HTTP `:4174` AI server verification, plus screenshots `11` & `12`.
+  4. Verify Rust (`cargo test`, `clippy`, `wasm32`, `fretforge-bench`), Vitest, Vite build, Chrome E2E on isolated port `4179` (leaving the live `4173` server untouched), live HTTP `:4174` AI server verification, plus screenshots `11` & `12`.
 - Evidence: `evidence/m0-dsp-benchmark.json`, `evidence/e2e-browser-report.json`, `evidence/screenshots/{11-multitrack-import-solo,12-songs-multitrack-freeplay}.png`.
 
 IMPLEMENT
@@ -286,7 +286,7 @@ REVIEW
 - All planned Unit 5 requirements `done (evidenced)`; multi-track extraction works offline in Chrome (`WASM HPSS`) and with true neural 6-stem isolation (`htdemucs_6s + Basic Pitch`) when `:4174` runs. GitHub issue writes (`#1`–`#23`) remain external-auth `BLOCKED`.
 
 CLOSE
-- Status: **VERIFIED** for Unit 5 deliverables; the project’s real Suno `.mp3` speaker/guitar test queued in `SESSION-HANDOFF.md`.
+- Status: **VERIFIED** for Unit 5 deliverables; a real Suno `.mp3` speaker/guitar test queued in `SESSION-HANDOFF.md`.
 - Suggested commit title: `feat(audio): add multi-track HPSS solo WASM transcriber, local AI 6-stem Demucs+BasicPitch server, and IndexedDB stem persistence`
 
 AAR (Unit 5)

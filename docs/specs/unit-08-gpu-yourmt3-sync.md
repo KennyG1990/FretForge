@@ -8,7 +8,7 @@
 
 ## 1. Problem Statement & Baseline Diagnosis (`[REPRODUCED]`)
 
-1. **Solo Notes Still Off After Unit 7:** Despite `97.6%–100.0%` pitch-class alignment in F#m, direct ear audition of the project’s `293.52s` F#m rock/metal MP3 exposed two structural defects in Unit 7:
+1. **Solo Notes Still Off After Unit 7:** Despite `97.6%–100.0%` pitch-class alignment in F#m, direct ear audition of the `293.52s` F#m rock/metal MP3 exposed two structural defects in Unit 7:
    - `Basic Pitch` (`nmp.onnx`) is a polyphonic piano-trained classifier that fired rapid machine-gun overtone/zigzag re-triggers across 1–2 octaves (`41` notes in `Solo 1`) instead of smooth phrasing.
    - Unit 7's `245 Hz` HPF erased real `F#3–B3` guitar fundamentals while failing to recover soaring distorted bends in `Solo 2` (`127–135s` 8-second hole) and cascading lead runs in `Solo 3a/3b`.
 2. **Commercial Comparison & OpenRouter Question:** Commercial transcribers (`songscription.ai` and `klang.io/guitar2tabs/`) run dedicated deep-learning Automatic Music Transcription (AMT) audio-to-MIDI models (`CNN`/`Transformer` + source separation + HMM/Viterbi fretboard mapping). Paid text/multimodal LLMs on OpenRouter cannot perform sample-accurate raw-waveform audio-to-tab transcription and hallucinate pitches/timings.
